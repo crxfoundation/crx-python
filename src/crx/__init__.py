@@ -12,8 +12,8 @@ from .errors import (
 )
 from .guardian import Guardian
 from .models import (
-    Ask, Balance, Close, Confirmation, ConfirmationPage, Deposit, Drop, Event, MakerQuote, Market, Position, Quote,
-    Rfq, Trade, Viewer, Withdraw,
+    Ask, Balance, Close, Confirmation, ConfirmationPage, Deposit, Drop, Event, MakerQuote, MarginCallNoticePage, Market,
+    Position, Quote, Rfq, Trade, Viewer, Withdraw,
     pair_label,
 )
 
@@ -22,7 +22,7 @@ __version__ = "0.5.4"
 __all__ = [
     "Client", "Guardian", "NETWORKS", "__version__", "pair_label",
     "Ask", "Balance", "Close", "Confirmation", "ConfirmationPage", "Deposit", "Drop", "Event", "MakerQuote",
-    "Market", "Position", "Quote", "Rfq",
+    "MarginCallNoticePage", "Market", "Position", "Quote", "Rfq",
     "Trade", "Viewer", "Withdraw",
     "CrxError", "AboveMax", "DepositFailed", "EarlierOutcome", "AlreadyAccepted", "AuthError", "BadAnswer",
     "BadRequest", "BelowMin", "ConfigError", "Declined", "MarkUnavailable", "PositionMatured", "RateOutOfBand",

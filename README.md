@@ -105,6 +105,7 @@ print(w.amount, w.status)
 | `balance()` | Returns collateral, free collateral, margin and withdraw state. |
 | `positions()` | Lists open positions with entry price, mark price, mark time and unrealized P&L. The mark and the P&L are `None` with no mark. |
 | `trades(after=0, market=False, recover_restore=False)` | Returns the event tape of the seat, oldest first. With `recover_restore=True`, a cursor that the gateway refuses after a service restore reads the tape again from the start, once per call; a second refusal raises `conflict`. |
+| `margin_call_notices(after=0)` | Reads margin call notices at calculation and withdrawals of unconfirmed notices. Pass `page.next_after` on the next read. |
 | `confirmation(trade_id)` | Reads this seat's confirmation for one trade. |
 | `confirmations(after=0, limit=100)` | Reads one page of this seat's confirmations. Pass `page.cursor` as `after` for the next page. |
 | `add_viewer(addr)`, `remove_viewer(addr)`, `viewers()` | Grants, takes back and lists read access to the seat, for up to 5 wallets. |

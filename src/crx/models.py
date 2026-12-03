@@ -275,6 +275,14 @@ class Event:
 
 
 @dataclass(frozen=True)
+class MarginCallNoticePage:
+    """One page of margin call notice events. Pass ``next_after`` as ``after`` on the next read."""
+
+    events: list[Event]
+    next_after: int
+
+
+@dataclass(frozen=True)
 class Confirmation:
     """One party's trade confirmation. ``raw`` keeps every field from the gateway."""
 

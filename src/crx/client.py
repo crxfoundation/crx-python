@@ -34,8 +34,8 @@ from .errors import (
     WithdrawInProgress, WithdrawUnknown, clean,
 )
 from .models import (
-    Ask, Balance, Close, Confirmation, ConfirmationPage, Deposit, Drop, Event, MakerQuote, Market, Position, Quote,
-    Rfq, Trade, Viewer, Withdraw,
+    Ask, Balance, Close, Confirmation, ConfirmationPage, Deposit, Drop, Event, MakerQuote, MarginCallNoticePage, Market,
+    Position, Quote, Rfq, Trade, Viewer, Withdraw,
     dec, _final, _provisional, ms_to_dt, pair_label, side_word,
 )
 
@@ -758,6 +758,28 @@ class Client:
                 return isinstance(cid, str) and cid != ""
             rows = [r for r in rows if r.get("type") != "rfq.opened" or own_rfq(r)]
         return [Event.from_wire(r) for r in rows]
+
+    def margin_call_notices(self, after: int = 0) -> MarginCallNoticePage:
+        """Read one page of this account's margin call notices and withdrawals, oldest first.
+
+        Pass the returned ``next_after`` on the next read. Use ``notice_id`` to match a
+        withdrawal to its notice. ``calculated_at`` is Unix time in milliseconds.
+        """
+        self._need_key()
+        if type(after) is not int or not 0 <= after < 2**64:
+            raise BadRequest("after must be an unsigned 64-bit integer")
+        body = self._gw.request("GET", "/margin-call-notices", query={"after": after})
+        rows, next_after = body.get("events"), body.get("next_after")
+        if not isinstance(rows, list) or type(next_after) is not int or not after <= next_after < 2**64:
+            raise BadAnswer("/margin-call-notices answered no page or cursor")
+        events = []
+        previous = after
+        for row in rows:
+            if not isinstance(row, dict) or type(row.get("seq")) is not int or not previous < row["seq"] <= next_after:
+                raise BadAnswer("/margin-call-notices answered an invalid event sequence")
+            events.append(Event.from_wire(row))
+            previous = row["seq"]
+        return MarginCallNoticePage(events, next_after)
 
     def confirmation(self, trade_id: str) -> Confirmation:
         """Read this account's confirmation for ``trade_id``."""

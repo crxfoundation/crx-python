@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `margin_call_notices()` reads this seat's margin call notices at calculation and withdrawals of unconfirmed notices. Match a withdrawal to its notice by `notice_id`.
 - `quote()`, `ask()` and `market()` take `USDC/USDT` (or `usdcusdt`) for the API code `USD/UST`. Return values and fields keep `USD/UST`.
 - `crx.pair_label(pair)` returns the name a person reads: `USDC/USDT` for `USD/UST`, else the pair.
 - Error texts and the `quote_live()` lines name `USDC/USDT` in place of `USD/UST`. `details["pair"]` keeps the API code.
