@@ -20,6 +20,7 @@ from eth_abi import decode
 from eth_abi.exceptions import DecodingError
 from eth_utils import keccak, to_checksum_address
 
+from ._http import debug_hooks
 from .errors import BadAnswer, CrxError, NetworkError, RateLimited, SendUnknown, ServerError, TxFailed, clean
 
 if TYPE_CHECKING:
@@ -139,7 +140,7 @@ class Rpc:
             r = self._post_gateway(method, call)
         else:
             try:
-                r = self._session.post(self._url, timeout=self._timeout, json=call)
+                r = self._session.post(self._url, timeout=self._timeout, json=call, **debug_hooks(self._session))
             except requests.RequestException as e:
                 err = NetworkError(f"the RPC did not answer ({type(e).__name__})")
         if err is None and r.status_code >= 500:

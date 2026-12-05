@@ -1,7 +1,12 @@
 """The gateway and the RPC over a socket: requests to a local HTTP server on 127.0.0.1, no other host."""
 
 import json
+import logging
+import re
+import shutil
 import socket
+import ssl
+import subprocess
 import threading
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,7 +18,7 @@ from eth_account.messages import encode_defunct
 
 import crx
 from crx._chain import Rpc, RpcError
-from crx._http import rest_message
+from crx._http import Gateway, rest_message
 
 from .conftest import Pauses
 
@@ -21,9 +26,9 @@ from .conftest import Pauses
 class Server:
     """Answer each request from ``answers[(method, path)]`` = (status, content type, body bytes[, headers]) and
     record it. A list of answers is served in order, the last one repeating. Status None closes the
-    connection with no answer."""
+    connection with no answer. With ``tls``, the server speaks HTTPS and keeps each connection open."""
 
-    def __init__(self):
+    def __init__(self, tls: ssl.SSLContext | None = None):
         self.answers, self.seen = {}, []  # seen: (method, path with query, headers in lower case, body)
         outer = self
 
@@ -55,8 +60,12 @@ class Server:
             def log_message(self, *args):
                 pass
 
+        if tls is not None:
+            Handler.protocol_version = "HTTP/1.1"
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        if tls is not None:
+            self.httpd.socket = tls.wrap_socket(self.httpd.socket, server_side=True)
+        self.url = f"http{'s' if tls else ''}://127.0.0.1:{self.httpd.server_address[1]}"
         threading.Thread(target=self.httpd.serve_forever, args=(0.02,), daemon=True).start()  # 0.02 s: a short shutdown
 
     def json(self, method, path, body, status=200):
@@ -106,6 +115,54 @@ def test_the_gateway_over_a_socket_signs_reads_and_follows_no_redirect(server, h
     with pytest.raises(crx.ServerError):
         c.balance()
     assert pauses[1:] == [0.5]
+
+
+CERT_CONFIG = """[req]
+distinguished_name = dn
+x509_extensions = ext
+prompt = no
+[dn]
+CN = localhost
+[ext]
+basicConstraints = critical, CA:TRUE
+keyUsage = critical, digitalSignature, keyCertSign
+subjectAltName = IP:127.0.0.1
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid:always
+"""
+
+
+def test_debug_names_the_tls_version_and_key_exchange_once_per_connection(tmp_path, caplog):
+    openssl = shutil.which("openssl")
+    if openssl is None:
+        pytest.skip("the openssl command makes the test certificate")
+    (tmp_path / "req.cnf").write_text(CERT_CONFIG)
+    cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
+    subprocess.run([openssl, "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+                    "-days", "1", "-config", tmp_path / "req.cnf", "-keyout", key, "-out", cert],
+                   check=True, capture_output=True)
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(cert, key)
+    line = re.compile(r"127\.0\.0\.1: TLSv1\.3, key exchange "
+                      r"(\w+|group not shown by this Python; .+, hybrid post-quantum: (yes|no|unknown))")
+    for level, lines in ((logging.DEBUG, 1), (logging.INFO, 0)):  # one line per connection at DEBUG, none above
+        srv = Server(tls)
+        srv.json("GET", "/health", {"status": "ok"})
+        http = requests.Session()
+        http.trust_env, http.verify = False, str(cert)
+        hooked = []
+        http.hooks["response"].append(lambda r, *args, **kwargs: hooked.append(r.status_code))
+        caplog.clear()
+        with caplog.at_level(level, logger="crx"):
+            gw = Gateway(srv.url, None, http)
+            gw.request("GET", "/health", auth=False)
+            gw.request("GET", "/health", auth=False)  # the same connection
+        got = [r.getMessage() for r in caplog.records if "TLS" in r.getMessage()]
+        assert len(got) == lines and all(line.fullmatch(m) for m in got), got
+        assert len(srv.seen) == 2 and hooked == [200, 200]  # the session's own hooks still run
+        http.close()
+        srv.httpd.shutdown()
+        srv.httpd.server_close()
 
 
 def js(value) -> bytes:

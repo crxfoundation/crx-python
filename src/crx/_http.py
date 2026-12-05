@@ -6,8 +6,10 @@ import json
 import logging
 import random
 import re
+import ssl
 import threading
 import time
+import weakref
 from typing import Any
 from urllib.parse import urlencode, urlsplit
 
@@ -36,6 +38,48 @@ _TOKEN = re.compile(r"[0-9a-f]{64}")
 def host_of(url: str) -> str:
     """Return the host only, so a secret in the path, query or userinfo never prints."""
     return clean(urlsplit(url).hostname or "?", 100)
+
+
+_TLS_SEEN: weakref.WeakSet = weakref.WeakSet()  # TLS sockets that a DEBUG line already names
+_TLS_LOCK = threading.Lock()
+
+
+def tls_line(sock: ssl.SSLSocket) -> str:
+    """Return the TLS version and the key exchange group of ``sock``. Before Python 3.15 the ``ssl`` module cannot
+    read the group: the line then names the linked TLS library and whether it offers hybrid post-quantum key exchange
+    (OpenSSL 3.5 or later)."""
+    group = getattr(sock, "group", None)  # ssl.SSLSocket.group(), Python 3.15 or later
+    name = group() if group is not None else None
+    if name:
+        return f"{sock.version()}, key exchange {name}"
+    lib = ssl.OPENSSL_VERSION
+    hybrid = "unknown" if not lib.startswith("OpenSSL ") else "yes" if ssl.OPENSSL_VERSION_INFO >= (3, 5) else "no"
+    return f"{sock.version()}, key exchange group not shown by this Python; {lib}, hybrid post-quantum: {hybrid}"
+
+
+def _log_tls(r: requests.Response, *args: Any, **kwargs: Any) -> requests.Response:
+    """Response hook: log one DEBUG line for each new TLS connection. A failure here never fails the call."""
+    try:
+        sock = getattr(getattr(r.raw, "connection", None), "sock", None)
+        if isinstance(sock, ssl.SSLSocket):
+            with _TLS_LOCK:
+                if sock in _TLS_SEEN:
+                    return r
+                _TLS_SEEN.add(sock)
+            log.debug("%s: %s", host_of(r.url), tls_line(sock))
+    except Exception:
+        pass
+    return r
+
+
+def debug_hooks(session: Any) -> dict[str, Any]:
+    """Return the ``hooks=`` argument that logs each new TLS connection when the ``crx`` logger is at DEBUG and
+    ``session`` is a ``requests.Session``, else {}. The session's own response hooks run first: a request hook list
+    replaces the session's."""
+    if not log.isEnabledFor(logging.DEBUG) or not isinstance(session, requests.Session):
+        return {}
+    own = session.hooks.get("response") or []
+    return {"hooks": {"response": [*([own] if callable(own) else own), _log_tls]}}
 
 
 # signer_line: the login message names the signer. no_signer_line: the gateway recovers it.
@@ -204,7 +248,7 @@ class Gateway:
             # No redirects: signed headers and tokens go to this host only.
             r = self._session.request(
                 method, url, headers=headers, data=raw or None, timeout=timeout or self._timeout,
-                allow_redirects=False)
+                allow_redirects=False, **debug_hooks(self._session))
         except requests.RequestException as e:
             failed = type(e).__name__
         else:

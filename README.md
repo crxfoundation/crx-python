@@ -10,6 +10,10 @@ pip install "git+https://github.com/crxfoundation/crx-python@v0.5.4"
 
 Python 3.10 or newer.
 
+Hybrid post-quantum TLS (X25519MLKEM768) needs a Python linked to OpenSSL 3.5 or later. `python3 -c "import ssl; print(ssl.OPENSSL_VERSION)"` prints the linked version. A Python with an older OpenSSL connects with classical TLS.
+
+With the `crx` logger at DEBUG, the SDK logs the TLS version of each new connection. Python 3.15 or later also logs the key exchange group. An earlier Python logs the OpenSSL version in place of the group.
+
 ## Seat key
 
 Make the seat key on your own machine. Only its address goes to CRX:
