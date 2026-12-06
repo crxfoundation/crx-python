@@ -26,7 +26,8 @@ classifiers = [
 crx-key = "crx.key:main"
 
 [project.optional-dependencies]
-test = ["pytest>=7"]
+test = ["pytest>=7", "cryptography>=48"]  # the ML-DSA-65 tests need the pq extra's pin
+pq = ["cryptography>=48"]  # ML-DSA-65: x-crx-pq-sig and bind_pq_key
 
 [project.urls]
 Homepage = "https://github.com/crxfoundation/crx-python"

@@ -101,15 +101,15 @@ def sign_typed(signer: Any, td: dict, digest: bytes, seat: str) -> str:
     return e7.h0x(sig)
 
 
-def sign_login(signer: Any, message: str) -> str:
-    """Return the EIP-191 signature of a login message as 0x hex."""
+def sign_login(signer: Any, message: str, what: str = "the gateway login") -> str:
+    """Return the EIP-191 signature of a login message as 0x hex. ``what`` names the message in a refusal."""
     try:
         sig = e7.normalize_sig(signer.sign_message(message.encode()))
     except Exception as e:  # noqa: BLE001 - a custodian's failure: nothing was sent
         why = type(e).__name__
     else:
         return e7.h0x(sig)
-    raise RefusedToSign(f"the signer did not sign the gateway login ({why}); nothing sent")
+    raise RefusedToSign(f"the signer did not sign {what} ({why}); nothing sent")
 
 
 __all__ = ["LocalSigner", "sign_hash_only"]

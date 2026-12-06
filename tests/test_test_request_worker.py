@@ -1,11 +1,14 @@
 """The worker accepts only its own fixed test requests, through the signed trade path."""
 
+import base64
 import copy
 import importlib
+import os
 
 import pytest
 
 from crx import _eip712 as e7
+from crx.errors import CrxError
 from .conftest import Clock
 from .test_quote_trade import Venue, HEAD, QID, RFQ, TXH, signed_posts
 from .test_test_request import NOW, request_wire
@@ -113,3 +116,101 @@ def test_worker_signs_each_market_and_reads_an_opened_test_again_only_from_its_e
     clock.t = NOW + 4_562
     w.run_once()
     assert len([x for x in session.calls if x["path"] == f"/rfqs/{RFQ}"]) == reads + 2
+
+
+def seed_file(tmp_path, name="pq.seed", mode=0o600, seed=b"\x5a" * 32):
+    path = tmp_path / name
+    path.touch(mode=0o600)
+    path.write_bytes(seed)
+    path.chmod(mode)
+    return path
+
+
+def test_worker_with_a_seed_file_signs_every_call_with_a_pq_part_and_without_one_sends_none(setup, tmp_path):
+    from cryptography.hazmat.primitives.asymmetric import mldsa
+    from crx import _pq
+    from crx._http import rest_message
+
+    w = importlib.import_module("crx.test_request_worker")
+    c, venue, wire, events, session, clock = setup
+    w.attach_pq(c, {})
+    assert c._gw.pq is None
+    w.TestRequestWorker(c).run_once()
+    signed = [x for x in session.calls if "x-crx-sig" in x["headers"]]
+    assert signed and not any("x-crx-pq-sig" in x["headers"] for x in session.calls)
+
+    session.calls.clear()
+    w.attach_pq(c, {w.ENV_PQ_SEED_FILE: str(seed_file(tmp_path))})
+    pk = mldsa.MLDSA65PrivateKey.from_seed_bytes(b"\x5a" * 32).public_key().public_bytes_raw()
+    w.TestRequestWorker(c).run_once()
+    signed = [x for x in session.calls if "x-crx-sig" in x["headers"]]
+    assert signed
+    for x in signed:
+        h = x["headers"]
+        version, kid, sig = h["x-crx-pq-sig"].split(" ")
+        assert (version, kid) == ("v1", f"kid={_pq.kid_of(pk)}")
+        chain = int(h["x-crx-chain"]) if "x-crx-chain" in h else None
+        msg = rest_message(x["method"], x["path"], h["x-crx-address"], c.address, int(h["x-crx-ts"]), x["raw"], chain)
+        mldsa.MLDSA65PublicKey.from_public_bytes(pk).verify(
+            base64.b64decode(sig[4:], validate=True), _pq.eip191_digest(msg), b"crx/sign-in/v1")
+
+
+def test_a_seed_file_others_can_read_or_of_another_length_is_refused(tmp_path):
+    w = importlib.import_module("crx.test_request_worker")
+    kid = w.pq_signer_of_seed_file(seed_file(tmp_path, "ro", 0o400, b"\x01" * 32)).kid
+    assert w.pq_signer_of_seed_file(seed_file(tmp_path, "hex", 0o600, b"01" * 32 + b"\n")).kid == kid
+    for name, mode, seed, why in [("open", 0o644, b"\x01" * 32, "mode 644"), ("short", 0o600, b"\x01" * 31, "31 bytes"),
+                                  ("hex2", 0o600, b"01" * 32 + b"\n\n", "66 bytes or more")]:
+        with pytest.raises(CrxError) as refused:
+            w.pq_signer_of_seed_file(seed_file(tmp_path, name, mode, seed))
+        assert refused.value.code == "config" and why in str(refused.value), str(refused.value)
+        assert "01" * 4 not in str(refused.value)
+    with pytest.raises(CrxError, match="cannot be read"):
+        w.pq_signer_of_seed_file(tmp_path / "absent")
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no FIFO on this OS")
+def test_a_seed_path_that_is_a_fifo_is_refused_at_once(tmp_path):
+    import threading
+
+    w = importlib.import_module("crx.test_request_worker")
+    fifo = tmp_path / "pq.seed"
+    os.mkfifo(fifo, 0o600)
+    got = []
+
+    def load():
+        try:
+            w.pq_signer_of_seed_file(fifo)
+        except CrxError as e:
+            got.append(e)
+
+    t = threading.Thread(target=load, daemon=True)
+    t.start()
+    t.join(5)
+    if t.is_alive():  # a writer frees the blocked open, so the test fails instead of hanging
+        os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+    assert not t.is_alive() and got, "the seed load waited on the FIFO"
+    assert got[0].code == "config" and "not a regular file" in str(got[0]), str(got[0])
+
+
+def test_bind_pq_days_binds_the_seed_key_and_scans_nothing(make_client, session, tmp_path, account):
+    from cryptography.hazmat.primitives.asymmetric import mldsa
+    from crx import _pq
+    from crx.signer import recover
+
+    w = importlib.import_module("crx.test_request_worker")
+    c = make_client(clock=Clock(NOW))
+    w.attach_pq(c, {w.ENV_PQ_SEED_FILE: str(seed_file(tmp_path))})
+    pk = mldsa.MLDSA65PrivateKey.from_seed_bytes(b"\x5a" * 32).public_key().public_bytes_raw()
+    session.routes[("POST", "/v1/pq-keys")] = (201, {"kid": _pq.kid_of(pk), "alg": "ML-DSA-65"})
+    session.calls.clear()
+    assert w.bind_pq(c, 90)["kid"] == _pq.kid_of(pk)
+    assert [(x["method"], x["path"]) for x in session.calls] == [("POST", "/v1/pq-keys")]
+    b = session.calls[0]["body"]
+    assert b["expires_at"] == NOW + 90 * 86_400
+    text = _pq.binding_text(b["address"], b["chain_id"], pk, b["expires_at"])
+    assert recover(_pq.eip191_digest(text), bytes.fromhex(b["wallet_sig"][2:])) == account.address.lower()
+    mldsa.MLDSA65PublicKey.from_public_bytes(base64.urlsafe_b64decode(b["mldsa_pub"] + "=" * (-len(b["mldsa_pub"]) % 4))).verify(
+        base64.b64decode(b["mldsa_sig"]), text.encode(), b"crx/key-binding/v1")
+    with pytest.raises(CrxError, match="1 to 366"):
+        w.bind_pq(c, 367)

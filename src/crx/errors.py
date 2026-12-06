@@ -78,6 +78,26 @@ class AuthError(CrxError):
     code = "unauthorized"
 
 
+class PqSignatureRequired(AuthError):
+    """The gateway requires the post-quantum part of the sign-in (HTTP 401): ``x-crx-pq-sig`` from an ML-DSA-65
+    key bound to the wallet. Pass ``pq_key_file=`` and bind the key once with ``bind_pq_key``."""
+    code = "pq_signature_required"
+
+
+class PqSignatureInvalid(AuthError):
+    """The gateway refused ``x-crx-pq-sig`` (HTTP 401): the key is not bound to this wallet, its binding expired,
+    or the signature does not verify. Bind the key with ``bind_pq_key``."""
+    code = "pq_signature_invalid"
+
+
+class PqKeyRefused(CrxError):
+    """The gateway refused the key binding. ``gateway_code``: ``pq_key_invalid`` (a key, field or chain it cannot
+    read), ``pq_binding_expired`` (``expires_at`` not after now, or over 366 days ahead),
+    ``pq_binding_signature_invalid`` (either signature), ``pq_key_not_registered`` (CRX holds no live registry row for
+    the wallet) or ``pq_key_cap`` (8 live keys on the address)."""
+    code = "pq_key_refused"
+
+
 class NotWhitelisted(CrxError):
     """The seat is not onboarded, or the key is not bound to it. Finish onboarding first."""
     code = "not_whitelisted"
@@ -334,6 +354,13 @@ _BY_GATEWAY_CODE: dict[str, type[CrxError]] = {
     "seat_not_ready": SeatNotReady,
     "unauthorized": AuthError,
     "invalid_signature": AuthError,
+    "pq_signature_required": PqSignatureRequired,
+    "pq_signature_invalid": PqSignatureInvalid,
+    "pq_key_invalid": PqKeyRefused,
+    "pq_binding_expired": PqKeyRefused,
+    "pq_binding_signature_invalid": PqKeyRefused,
+    "pq_key_not_registered": PqKeyRefused,
+    "pq_key_cap": PqKeyRefused,
     "insufficient_collateral": InsufficientCollateral,
     "rejected": Rejected,
     "own_round_open": OwnRoundOpen,
