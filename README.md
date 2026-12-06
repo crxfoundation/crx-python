@@ -184,6 +184,25 @@ Pass `signer=` in place of a key: `crx.Client(signer=my_custodian, network="test
 
 The custodian must allow EIP-191 text signing. The client logs in with one signature per 8 h, and again after a restart or revoke on the CRX side. `deposit()`, `send_quote()` and `confirm()` need a local key.
 
+## Post-quantum sign-in
+
+An ML-DSA-65 (FIPS 204) key bound to the seat wallet adds a second signature to each sign-in. Install cryptography 48 or later, make the key, then bind it once.
+
+```bash
+pip install "cryptography>=48"
+```
+
+```python
+import time
+import crx
+
+crx.generate_pq_key("pq.key")                   # private key file, mode 0600
+c = crx.Client(pq_key_file="pq.key")            # or CRX_PQ_KEY_FILE
+c.bind_pq_key(int(time.time()) + 365 * 86_400)  # POST /v1/pq-keys; at most 366 days ahead
+```
+
+Each signed call then carries `x-crx-pq-sig: v1 kid=<kid> sig=<base64>`, the ML-DSA-65 signature of the login's EIP-191 digest. Bind the key before other signed calls: the gateway refuses a key it does not hold (`pq_signature_invalid`). Without `pq_key_file`, the SDK sends the same bytes as before.
+
 ## Read another wallet (viewer)
 
 The owner grants read access. The viewer passes `account=` with its own key, and can call `balance()`, `positions()` and `trades()` only. Other calls raise `config`.
@@ -218,6 +237,9 @@ Every error is a `crx.CrxError`. Branch on `.code`. Show `str(e)`: on a gateway 
 | `quote_lost`, `quote_window_closed`, `leg_id_taken` | Quote again, or quote the next RFQ. `quote_lost.reason` is `another_maker`, `expired`, `cancelled`, `dropped` or `timeout`. |
 | `leg_live` | Quote again, or call `drop_quote(rfq, leg_id=err.leg_id)`. |
 | `quote_format_outdated` | Update the SDK. |
+| `pq_signature_required` | Pass `pq_key_file=` and bind the key with `bind_pq_key()`. |
+| `pq_signature_invalid` | Bind the key with `bind_pq_key()`, or bind it again when its binding expired. |
+| `pq_key_refused` | Read `gateway_code`: `pq_key_invalid`, `pq_binding_expired`, `pq_binding_signature_invalid`, `pq_key_not_registered` or `pq_key_cap` (8 live keys on the address). |
 | `network`, `conflict`, `quote_fills_full`, `rate_limited` | Call again later. `rate_limited.retry_after` is the wait in seconds, when sent. |
 | `conflict` on `after` | The cursor is past the head of a restored tape. Read again from `after=0`, or pass `recover_restore=True` to `trades()` or `rfqs()`. |
 | `already_accepted` | The taker accepted before the drop. Call `confirm()`. |

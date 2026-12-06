@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Post-quantum sign-in, optional. `crx.generate_pq_key()` makes an ML-DSA-65 key. `Client(pq_key_file=)` (or `CRX_PQ_KEY_FILE`) adds `x-crx-pq-sig` to each signed call. `Client.bind_pq_key(expires_at)` binds the key to the wallet (`POST /v1/pq-keys`). Needs cryptography 48 or later (extra `pq`). Without a PQ key, request bytes and headers are unchanged.
+- New errors: `PqSignatureRequired` (`pq_signature_required`) and `PqSignatureInvalid` (`pq_signature_invalid`), both `AuthError`; `PqKeyRefused` (`pq_key_refused`) for a refused binding.
+
 ## 0.4.1
 
 - `test_request(pair=None)` takes `"USD/MXN"`, `"USD/BRL"` or `"USD/PHP"`. Without `pair`, the request body is unchanged and the market is USD/MXN.
