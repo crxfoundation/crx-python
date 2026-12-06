@@ -7,12 +7,15 @@ import json
 import logging
 import math
 import os
+import stat
 import sys
+from pathlib import Path
 
 from .client import Client
 from . import _maker
+from . import _pq
 from ._test_requests import MARKETS, compact, validate, word
-from .errors import BadAnswer, BadRequest, CrxError
+from .errors import BadAnswer, BadRequest, ConfigError, CrxError
 from .models import Trade
 
 log = logging.getLogger("crx.test_requests")
@@ -21,6 +24,59 @@ TERMINAL = ("settled", "expired", "cancelled")  # RFQ statuses that never trade 
 DONE_FILE = "test-requests-done.json"
 DONE_KEEP = 1000
 QUIET_MS = 60_000  # an opened request past its expiry is read once a minute
+ENV_PQ_SEED_FILE = "CRX_PQ_SEED_FILE"  # the 32-byte ML-DSA-65 seed of the post-quantum sign-in part
+SEED_LEN = 32
+
+
+def pq_signer_of_seed_file(path: str | os.PathLike) -> _pq.PqSigner:
+    """Return the ML-DSA-65 signer of the seed file at ``path``: a regular file of exactly 32 bytes with no group or
+    other mode bit (0600 or 0400). Raise ConfigError naming the path and the fault, never the content."""
+    name = os.fspath(path)
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0))
+    except OSError as e:
+        raise ConfigError(f"{ENV_PQ_SEED_FILE} {name}: cannot be read ({e.strerror})") from None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ConfigError(f"{ENV_PQ_SEED_FILE} {name}: not a regular file")
+        if os.name == "posix" and st.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+            raise ConfigError(f"{ENV_PQ_SEED_FILE} {name}: mode {stat.S_IMODE(st.st_mode):03o} lets others read it: "
+                              "chmod 600")
+        seed = b""
+        while len(seed) <= SEED_LEN:
+            chunk = os.read(fd, SEED_LEN + 1 - len(seed))
+            if not chunk:
+                break
+            seed += chunk
+    finally:
+        os.close(fd)
+    if len(seed) != SEED_LEN:
+        raise ConfigError(f"{ENV_PQ_SEED_FILE} {name}: {len(seed)} bytes or more; the seed is {SEED_LEN} bytes"
+                          if len(seed) > SEED_LEN else
+                          f"{ENV_PQ_SEED_FILE} {name}: {len(seed)} bytes; the seed is {SEED_LEN} bytes")
+    signer = _pq.PqSigner(_pq.mldsa().MLDSA65PrivateKey.from_seed_bytes(seed))
+    seed = b""
+    return signer
+
+
+def attach_pq(client: Client, env: dict) -> None:
+    """With ``CRX_PQ_SEED_FILE`` in ``env``, add the post-quantum part (``x-crx-pq-sig``) to each signed call of
+    ``client``. Unset or empty: the calls stay as they are. Bind the key first (``--bind-pq-days``): the gateway
+    refuses a part whose key it does not hold."""
+    path = (env.get(ENV_PQ_SEED_FILE) or "").strip()
+    if path:
+        client._gw.pq = pq_signer_of_seed_file(path)
+
+
+def bind_pq(client: Client, days: int) -> dict:
+    """Bind the client's post-quantum key to its wallet for ``days`` days (1 to 366): ``POST /v1/pq-keys``. Return
+    the gateway's answer. Nothing else is called."""
+    if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= _pq.BINDING_DAYS_MAX:
+        raise ConfigError(f"--bind-pq-days is 1 to {_pq.BINDING_DAYS_MAX}")
+    if client._gw.pq is None:
+        raise ConfigError(f"--bind-pq-days needs {ENV_PQ_SEED_FILE}")
+    return client.bind_pq_key(int(client._clock()) + days * 86_400)
 
 
 class TestRequestWorker:
@@ -210,18 +266,30 @@ def main(argv: list[str] | None = None) -> int:
         description="Accept dedicated CRX test requests on Ethereum mainnet.",
         epilog="CRX_RPC is optional: it replaces the gateway's /rpc route for the Ethereum connection.",
     )
-    parser.add_argument("--enable", action="store_true", required=True, help="Enable test request acceptance.")
+    parser.add_argument("--enable", action="store_true",
+                        help="Enable test request acceptance. Required unless --bind-pq-days is given.")
     parser.add_argument("--key-file", required=True, help="Dedicated taker key file.")
     parser.add_argument("--state-dir", required=True, help="Dedicated SDK state directory.")
     parser.add_argument("--duration", type=float, default=60, help="Polling duration in seconds (default: 60).")
     parser.add_argument("--poll", type=float, default=2, help="Seconds between scans (default: 2).")
+    parser.add_argument("--bind-pq-days", type=int, metavar="DAYS",
+                        help=f"Bind the post-quantum key ({ENV_PQ_SEED_FILE}) to the taker wallet for DAYS days "
+                             "(1 to 366), print its kid and exit. Scans nothing.")
     args = parser.parse_args(argv)
+    if not args.enable and args.bind_pq_days is None:
+        parser.error("the following arguments are required: --enable")
     logging.basicConfig(level=logging.INFO)
     client = None
     try:
         client = Client(key_file=args.key_file, network="mainnet", allow_mainnet=True,
                         base_url="https://api.crxfx.com",
                         state_dir=args.state_dir, keepalive=None)
+        attach_pq(client, os.environ)
+        if args.bind_pq_days is not None:
+            a = bind_pq(client, args.bind_pq_days)
+            print(f"bound: kid {a.get('kid')} alg {a.get('alg')} address {a.get('address')} "
+                  f"chain_id {a.get('chain_id')} expires_at {a.get('expires_at')}")
+            return 0
         TestRequestWorker(client, poll=args.poll).run(duration=args.duration)
     except CrxError as e:
         print(f"{e.code}: {e}", file=sys.stderr)
