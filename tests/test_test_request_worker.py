@@ -3,6 +3,7 @@
 import base64
 import copy
 import importlib
+import os
 
 import pytest
 
@@ -166,6 +167,30 @@ def test_a_seed_file_others_can_read_or_of_another_length_is_refused(tmp_path):
         assert "01" * 4 not in str(refused.value)
     with pytest.raises(CrxError, match="cannot be read"):
         w.pq_signer_of_seed_file(tmp_path / "absent")
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no FIFO on this OS")
+def test_a_seed_path_that_is_a_fifo_is_refused_at_once(tmp_path):
+    import threading
+
+    w = importlib.import_module("crx.test_request_worker")
+    fifo = tmp_path / "pq.seed"
+    os.mkfifo(fifo, 0o600)
+    got = []
+
+    def load():
+        try:
+            w.pq_signer_of_seed_file(fifo)
+        except CrxError as e:
+            got.append(e)
+
+    t = threading.Thread(target=load, daemon=True)
+    t.start()
+    t.join(5)
+    if t.is_alive():  # a writer frees the blocked open, so the test fails instead of hanging
+        os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+    assert not t.is_alive() and got, "the seed load waited on the FIFO"
+    assert got[0].code == "config" and "not a regular file" in str(got[0]), str(got[0])
 
 
 def test_bind_pq_days_binds_the_seed_key_and_scans_nothing(make_client, session, tmp_path, account):

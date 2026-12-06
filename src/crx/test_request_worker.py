@@ -41,10 +41,12 @@ def seed_of(raw: bytes) -> bytes | None:
 def pq_signer_of_seed_file(path: str | os.PathLike) -> _pq.PqSigner:
     """Return the ML-DSA-65 signer of the seed file at ``path``: a regular file with no group or other mode bit
     (0600 or 0400) that holds the seed as 64 hex digits (one final newline allowed) or as 32 raw bytes. Raise
-    ConfigError naming the path and the fault, never the content."""
+    ConfigError naming the path and the fault, never the content. A FIFO or device is refused at once: the open
+    does not block (O_NONBLOCK) and the file type is checked before any read."""
     name = os.fspath(path)
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0))
+        fd = os.open(path, flags)
     except OSError as e:
         raise ConfigError(f"{ENV_PQ_SEED_FILE} {name}: cannot be read ({e.strerror})") from None
     try:
