@@ -8,8 +8,9 @@ from .errors import (
     QuoteFillsFull, QuoteFormatOutdated, QuoteLost, QuoteNotYours, QuoteRejected, RateLimited, RateOutOfBand,
     RefusedToSign, Rejected, RfqCancelled, SeatCannotSign, SeatNotReady, SendUnknown, ServerError,
     ServiceUnavailable, TradeInFlight, TradeUnknown, TxFailed, UnknownOrEnded, WithdrawInProgress, WithdrawUnknown,
-    NotGuardian,
+    NotGuardian, PqKeyRefused, PqSignatureInvalid, PqSignatureRequired,
 )
+from ._pq import PqKey, generate_pq_key
 from .guardian import Guardian
 from .models import (
     Ask, Balance, Close, Confirmation, ConfirmationPage, Deposit, Drop, Event, MakerQuote, Market, Position, Quote,
@@ -31,5 +32,6 @@ __all__ = [
     "QuoteLost", "QuoteNotYours", "QuoteRejected", "RateLimited", "RefusedToSign", "Rejected", "RfqCancelled",
     "SeatCannotSign", "SeatNotReady", "SendUnknown", "ServerError", "ServiceUnavailable",
     "TradeInFlight", "TradeUnknown", "TxFailed", "UnknownOrEnded", "WithdrawInProgress", "WithdrawUnknown",
-    "NotGuardian",
+    "NotGuardian", "PqKeyRefused", "PqSignatureInvalid", "PqSignatureRequired",
+    "PqKey", "generate_pq_key",
 ]

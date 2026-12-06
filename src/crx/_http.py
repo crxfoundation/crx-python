@@ -20,6 +20,7 @@ from requests.structures import CaseInsensitiveDict
 from .errors import (
     BadAnswer, ConfigError, CrxError, MarkUnavailable, NetworkError, ServerError, clean, from_gateway, wait_secs,
 )
+from ._pq import CTX_SIGN_IN, HEADER as PQ_HEADER, PQ_KEYS_PATH, eip191_digest
 from .signer import as_signer, sign_login
 
 log = logging.getLogger("crx")
@@ -158,6 +159,7 @@ class Gateway:
             raise ConfigError("the gateway URL must not carry credentials")
         self.base_url = base_url.rstrip("/")
         self._signer = as_signer(account)
+        self.pq: Any = None  # a _pq.PqSigner: adds x-crx-pq-sig to each signed call
         self.custody: str | None = None  # account read as a viewer, None for the signer's own seat
         self.chain_id: int | None = None  # the signed Chain line and x-crx-chain; None on chain 1
         self._session = session
@@ -183,8 +185,10 @@ class Gateway:
         return host_of(self.base_url)
 
     def headers(self, method: str, path: str, raw: bytes = b"") -> dict[str, str]:
-        """Return the signed auth headers, with ``x-crx-signer`` when the signer is not the custody and
-        ``x-crx-chain`` when ``chain_id`` is set."""
+        """Return the signed auth headers, with ``x-crx-signer`` when the signer is not the custody,
+        ``x-crx-chain`` when ``chain_id`` is set, and ``x-crx-pq-sig`` when ``pq`` is set: the ML-DSA-65
+        signature of the login's EIP-191 digest. The key binding call carries no ``x-crx-pq-sig``: its body
+        holds both signatures."""
         if self._signer is None:
             raise ConfigError("this call needs the seat key: set CRX_WALLET_PK or pass key=")
         signer = self._signer.address.lower()
@@ -197,6 +201,8 @@ class Gateway:
         if signer != custody:
             out["x-crx-signer"] = signer
         out["x-crx-sig"] = sign_login(self._signer, msg)
+        if self.pq is not None and path != PQ_KEYS_PATH:
+            out[PQ_HEADER] = self.pq.header(eip191_digest(msg), CTX_SIGN_IN)
         return out
 
     def _uses_session(self, method: str, path: str) -> bool:

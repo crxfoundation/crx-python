@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import json
 import logging
 import os
 import re
@@ -22,11 +24,12 @@ from ._bind import Binder, read_later
 from ._chain import GATEWAY_PATH, Rpc, TxLog, send_tx
 from . import _env
 from ._http import Gateway
-from ._keys import load_account
+from ._keys import _read_key_file, load_account
+from . import _pq
 from . import _close
 from . import _maker
 from . import _settle
-from .signer import LocalSigner, as_signer, sign_typed
+from .signer import LocalSigner, as_signer, recover, sign_login, sign_typed
 from .errors import (
     AboveMax, AuthError, BadAnswer, BadRequest, BelowMin, ConfigError, CrxError, DepositFailed, EarlierOutcome,
     InsufficientCollateral, MarkUnavailable, MarketPaused, NetworkError, NoQuotes, QuoteDropped, QuoteRejected,
@@ -47,6 +50,7 @@ log = logging.getLogger("crx")
 # /health serves another chain id, core or domain separator, or core is not an address, signing calls refuse.
 # rpc_url GATEWAY_RPC: the gateway's /rpc route at base_url, each call authenticated like a REST call.
 GATEWAY_RPC = "<base_url>" + GATEWAY_PATH
+ENV_PQ_KEY_FILE = "CRX_PQ_KEY_FILE"  # the ML-DSA-65 key file of x-crx-pq-sig
 MAINNET_CORE = "0x0d716cA9Fc2BFD8c66D2AF2fB38b56D08809A8cc"
 NETWORKS = {
     "testnet": {
@@ -373,6 +377,9 @@ class Client:
         core: Core contract that replaces the network's pinned one. Pass only an address CRX publishes.
             Signing calls refuse when /health serves another core or domain.
         keepalive: Seconds between maker ``/trades`` reads that keep the seat live, 1 to 10 (default 5), or None.
+        pq_key_file: An ML-DSA-65 private key file (``generate_pq_key``), or ``CRX_PQ_KEY_FILE``. Each signed
+            call then adds ``x-crx-pq-sig``. Bind the key once with ``bind_pq_key`` before other signed calls:
+            the gateway refuses a key it does not hold. Needs the ``pq`` extra.
     """
 
     def __init__(
@@ -391,6 +398,7 @@ class Client:
         signer: Any = None,
         keepalive: float | None = _maker.KEEPALIVE_S,
         core: str | None = None,
+        pq_key_file: str | os.PathLike | None = None,
     ) -> None:
         self._account = None
         self._signer = None
@@ -475,6 +483,11 @@ class Client:
         self._signer = as_signer(signer) if signer is not None else as_signer(self._account)
         self._gw._signer = self._signer
         self._gw.login = signer is not None and not isinstance(self._signer, LocalSigner)
+        pq_key_file = pq_key_file or env.get(ENV_PQ_KEY_FILE) or None
+        if pq_key_file is not None:
+            if self._signer is None:
+                raise ConfigError(f"a post-quantum key ({ENV_PQ_KEY_FILE}) needs the seat key or a signer")
+            self._gw.pq = _pq.PqSigner(_pq.load_pq_key(_read_key_file(Path(pq_key_file).expanduser()).encode()))
         if self._signer is not None and custody != self.address:
             self._custody = self._gw.custody = custody
         self._state_dir = Path(state_dir or env.get("CRX_STATE_DIR") or DEFAULT_STATE_DIR).expanduser()
@@ -1607,6 +1620,50 @@ class Client:
         h = held or self._held_withdraw or {}
         return {"item": h.get("item"), "nonce": str(h.get("nonce")), "amount": _plain(h["amount"]) if h else None,
                 "status": word}
+
+    @property
+    def pq_kid(self) -> str | None:
+        """The kid of the ML-DSA-65 key (``pq_key_file``), or None without one."""
+        return self._gw.pq.kid if self._gw.pq is not None else None
+
+    def bind_pq_key(self, expires_at: int) -> dict:
+        """Bind the ML-DSA-65 key (``pq_key_file``) to the signer's wallet until ``expires_at`` (Unix seconds,
+        after now, at most 366 days ahead): ``POST /v1/pq-keys``.
+
+        The wallet signs the binding text EIP-191 and the ML-DSA-65 key signs it under ``crx/key-binding/v1``.
+        The call carries no ``x-crx-pq-sig`` and no session token. Binding the same key again answers 200 and
+        moves ``expires_at``. Returns the gateway's answer: ``kid``, ``alg``, ``address``, ``chain_id`` and
+        ``expires_at``.
+
+        Raises:
+            PqKeyRefused: The gateway refused the binding; ``gateway_code`` names why.
+        """
+        self._need_key()
+        pq = self._gw.pq
+        if pq is None:
+            raise ConfigError(f"bind_pq_key needs a post-quantum key: pass pq_key_file= or set {ENV_PQ_KEY_FILE}")
+        now = int(self._clock())
+        if (isinstance(expires_at, bool) or not isinstance(expires_at, int)
+                or not now < expires_at <= now + _pq.BINDING_DAYS_MAX * 86_400):
+            raise ConfigError(f"expires_at is Unix seconds after now, at most {_pq.BINDING_DAYS_MAX} days ahead")
+        address = self.address
+        chain_id = int(self._net["chain_id"])
+        text = _pq.binding_text(address, chain_id, pq.public_raw, expires_at)
+        wallet_sig = sign_login(self._signer, text, "the key binding")
+        if recover(_pq.eip191_digest(text), bytes.fromhex(wallet_sig[2:])) != address:
+            raise RefusedToSign("refused to send: the binding signature does not recover to the wallet")
+        body = {
+            "address": address, "chain_id": chain_id,
+            "mldsa_pub": base64.urlsafe_b64encode(pq.public_raw).rstrip(b"=").decode(),
+            "expires_at": expires_at, "wallet_sig": wallet_sig,
+            "mldsa_sig": base64.b64encode(pq.sign(text.encode(), _pq.CTX_KEY_BINDING)).decode(),
+        }
+        raw = json.dumps(body, separators=(",", ":")).encode()
+        r = self._gw._send("POST", _pq.PQ_KEYS_PATH, raw, None, None, self._gw.headers("POST", _pq.PQ_KEYS_PATH, raw))
+        answer = self._gw.parse(r, ok=(200, 201))
+        if answer.get("kid") != pq.kid:
+            raise BadAnswer("POST /v1/pq-keys answered another kid")
+        return answer
 
     def add_viewer(self, viewer: str) -> Viewer:
         """Give the wallet ``viewer`` read access to this seat's balance, positions and trades.

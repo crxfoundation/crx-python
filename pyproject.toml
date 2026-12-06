@@ -27,6 +27,7 @@ crx-key = "crx.key:main"
 
 [project.optional-dependencies]
 test = ["pytest>=7"]
+pq = ["cryptography>=48"]  # ML-DSA-65: x-crx-pq-sig and bind_pq_key
 
 [project.urls]
 Homepage = "https://github.com/crxfoundation/crx-python"

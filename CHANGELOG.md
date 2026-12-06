@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Post-quantum sign-in, optional. `crx.generate_pq_key()` makes an ML-DSA-65 key. `Client(pq_key_file=)` (or `CRX_PQ_KEY_FILE`) adds `x-crx-pq-sig` to each signed call. `Client.bind_pq_key(expires_at)` binds the key to the wallet (`POST /v1/pq-keys`). Needs cryptography 48 or later (extra `pq`). Without a PQ key, request bytes and headers are unchanged.
+- New errors: `PqSignatureRequired` (`pq_signature_required`) and `PqSignatureInvalid` (`pq_signature_invalid`), both `AuthError`; `PqKeyRefused` (`pq_key_refused`) for a refused binding.
 - `quote()`, `ask()` and `market()` take `USDC/USDT` (or `usdcusdt`) for the API code `USD/UST`. Return values and fields keep `USD/UST`.
 - `crx.pair_label(pair)` returns the name a person reads: `USDC/USDT` for `USD/UST`, else the pair.
 - Error texts and the `quote_live()` lines name `USDC/USDT` in place of `USD/UST`. `details["pair"]` keeps the API code.
