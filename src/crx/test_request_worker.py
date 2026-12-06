@@ -24,13 +24,24 @@ TERMINAL = ("settled", "expired", "cancelled")  # RFQ statuses that never trade 
 DONE_FILE = "test-requests-done.json"
 DONE_KEEP = 1000
 QUIET_MS = 60_000  # an opened request past its expiry is read once a minute
-ENV_PQ_SEED_FILE = "CRX_PQ_SEED_FILE"  # the 32-byte ML-DSA-65 seed of the post-quantum sign-in part
+ENV_PQ_SEED_FILE = "CRX_PQ_SEED_FILE"  # the ML-DSA-65 seed of the post-quantum sign-in part
 SEED_LEN = 32
+SEED_FILE_MAX = 2 * SEED_LEN + 1  # 64 hex digits and one newline
+
+
+def seed_of(raw: bytes) -> bytes | None:
+    """Return the 32-byte seed a seed file holds: 64 hex digits with at most one final newline
+    (``openssl rand -hex 32``), or 32 raw bytes. None for anything else."""
+    text = raw[:-1] if raw.endswith(b"\n") else raw
+    if len(text) == 2 * SEED_LEN and all(c in b"0123456789abcdefABCDEF" for c in text):
+        return bytes.fromhex(text.decode())
+    return raw if len(raw) == SEED_LEN else None
 
 
 def pq_signer_of_seed_file(path: str | os.PathLike) -> _pq.PqSigner:
-    """Return the ML-DSA-65 signer of the seed file at ``path``: a regular file of exactly 32 bytes with no group or
-    other mode bit (0600 or 0400). Raise ConfigError naming the path and the fault, never the content."""
+    """Return the ML-DSA-65 signer of the seed file at ``path``: a regular file with no group or other mode bit
+    (0600 or 0400) that holds the seed as 64 hex digits (one final newline allowed) or as 32 raw bytes. Raise
+    ConfigError naming the path and the fault, never the content."""
     name = os.fspath(path)
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0))
@@ -43,18 +54,20 @@ def pq_signer_of_seed_file(path: str | os.PathLike) -> _pq.PqSigner:
         if os.name == "posix" and st.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
             raise ConfigError(f"{ENV_PQ_SEED_FILE} {name}: mode {stat.S_IMODE(st.st_mode):03o} lets others read it: "
                               "chmod 600")
-        seed = b""
-        while len(seed) <= SEED_LEN:
-            chunk = os.read(fd, SEED_LEN + 1 - len(seed))
+        raw = b""
+        while len(raw) <= SEED_FILE_MAX:
+            chunk = os.read(fd, SEED_FILE_MAX + 1 - len(raw))
             if not chunk:
                 break
-            seed += chunk
+            raw += chunk
     finally:
         os.close(fd)
-    if len(seed) != SEED_LEN:
-        raise ConfigError(f"{ENV_PQ_SEED_FILE} {name}: {len(seed)} bytes or more; the seed is {SEED_LEN} bytes"
-                          if len(seed) > SEED_LEN else
-                          f"{ENV_PQ_SEED_FILE} {name}: {len(seed)} bytes; the seed is {SEED_LEN} bytes")
+    seed = seed_of(raw)
+    size = f"{len(raw)} bytes or more" if len(raw) > SEED_FILE_MAX else f"{len(raw)} bytes"
+    raw = b""
+    if seed is None:
+        raise ConfigError(f"{ENV_PQ_SEED_FILE} {name}: {size}; the seed is 64 hex digits (one final newline "
+                          f"allowed) or {SEED_LEN} bytes")
     signer = _pq.PqSigner(_pq.mldsa().MLDSA65PrivateKey.from_seed_bytes(seed))
     seed = b""
     return signer

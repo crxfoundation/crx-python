@@ -156,9 +156,10 @@ def test_worker_with_a_seed_file_signs_every_call_with_a_pq_part_and_without_one
 
 def test_a_seed_file_others_can_read_or_of_another_length_is_refused(tmp_path):
     w = importlib.import_module("crx.test_request_worker")
-    assert w.pq_signer_of_seed_file(seed_file(tmp_path, "ro", 0o400)).kid
+    kid = w.pq_signer_of_seed_file(seed_file(tmp_path, "ro", 0o400, b"\x01" * 32)).kid
+    assert w.pq_signer_of_seed_file(seed_file(tmp_path, "hex", 0o600, b"01" * 32 + b"\n")).kid == kid
     for name, mode, seed, why in [("open", 0o644, b"\x01" * 32, "mode 644"), ("short", 0o600, b"\x01" * 31, "31 bytes"),
-                                  ("long", 0o600, b"\x01" * 64, "33 bytes or more")]:
+                                  ("hex2", 0o600, b"01" * 32 + b"\n\n", "66 bytes or more")]:
         with pytest.raises(CrxError) as refused:
             w.pq_signer_of_seed_file(seed_file(tmp_path, name, mode, seed))
         assert refused.value.code == "config" and why in str(refused.value), str(refused.value)

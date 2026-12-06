@@ -4,7 +4,7 @@
 
 - Post-quantum sign-in, optional. `crx.generate_pq_key()` makes an ML-DSA-65 key. `Client(pq_key_file=)` (or `CRX_PQ_KEY_FILE`) adds `x-crx-pq-sig` to each signed call. `Client.bind_pq_key(expires_at)` binds the key to the wallet (`POST /v1/pq-keys`). Needs cryptography 48 or later (extra `pq`). Without a PQ key, request bytes and headers are unchanged.
 - New errors: `PqSignatureRequired` (`pq_signature_required`) and `PqSignatureInvalid` (`pq_signature_invalid`), both `AuthError`; `PqKeyRefused` (`pq_key_refused`) for a refused binding.
-- `python -m crx.test_request_worker`: `CRX_PQ_SEED_FILE` (a 32-byte ML-DSA-65 seed file, owner-only) adds `x-crx-pq-sig` to each signed call; `--bind-pq-days N` binds that key for N days and exits. `--enable` stays required for a scan. Without the variable the worker's calls are unchanged.
+- `python -m crx.test_request_worker`: `CRX_PQ_SEED_FILE` (an owner-only ML-DSA-65 seed file: 64 hex digits, or 32 bytes) adds `x-crx-pq-sig` to each signed call; `--bind-pq-days N` binds that key for N days and exits. `--enable` stays required for a scan. Without the variable the worker's calls are unchanged.
 
 ## 0.4.1
 
