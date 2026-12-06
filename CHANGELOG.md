@@ -1,14 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 (6 Dec 2026)
 
+- The install line names `@v0.6.0`.
+
+- Post-quantum sign-in, optional. `crx.generate_pq_key()` makes an ML-DSA-65 key. `Client(pq_key_file=)` (or `CRX_PQ_KEY_FILE`) adds `x-crx-pq-sig` to each signed call. `Client.bind_pq_key(expires_at)` binds the key to the wallet (`POST /v1/pq-keys`). Needs cryptography 48 or later (extra `pq`). Without a PQ key, request bytes and headers are unchanged.
+- New errors: `PqSignatureRequired` (`pq_signature_required`) and `PqSignatureInvalid` (`pq_signature_invalid`), both `AuthError`; `PqKeyRefused` (`pq_key_refused`) for a refused binding.
 - `quote()`, `ask()` and `market()` take `USDC/USDT` (or `usdcusdt`) for the API code `USD/UST`. Return values and fields keep `USD/UST`.
 - `crx.pair_label(pair)` returns the name a person reads: `USDC/USDT` for `USD/UST`, else the pair.
 - Error texts and the `quote_live()` lines name `USDC/USDT` in place of `USD/UST`. `details["pair"]` keeps the API code.
 - With the `crx` logger at DEBUG, the SDK logs one line for each new TLS connection: the TLS version and the key exchange group (Python 3.15 or later), or the linked OpenSSL version and whether it offers hybrid post-quantum key exchange. Nothing changes at other log levels.
 - README: hybrid post-quantum TLS (X25519MLKEM768) needs a Python linked to OpenSSL 3.5 or later. An older OpenSSL connects with classical TLS.
-- Post-quantum sign-in, optional. `crx.generate_pq_key()` makes an ML-DSA-65 key. `Client(pq_key_file=)` (or `CRX_PQ_KEY_FILE`) adds `x-crx-pq-sig` to each signed call. `Client.bind_pq_key(expires_at)` binds the key to the wallet (`POST /v1/pq-keys`). Needs cryptography 48 or later (extra `pq`). Without a PQ key, request bytes and headers are unchanged.
-- New errors: `PqSignatureRequired` (`pq_signature_required`) and `PqSignatureInvalid` (`pq_signature_invalid`), both `AuthError`; `PqKeyRefused` (`pq_key_refused`) for a refused binding.
 - `python -m crx.test_request_worker`: `CRX_PQ_SEED_FILE` (an owner-only ML-DSA-65 seed file: 64 hex digits, or 32 bytes) adds `x-crx-pq-sig` to each signed call; `--bind-pq-days N` binds that key for N days and exits. `--enable` stays required for a scan. Without the variable the worker's calls are unchanged.
 
 ## 0.5.4

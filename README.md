@@ -5,7 +5,7 @@ Trade FX forwards on CRX from Python.
 ## Install
 
 ```bash
-pip install "git+https://github.com/crxfoundation/crx-python@v0.5.4"
+pip install "git+https://github.com/crxfoundation/crx-python@v0.6.0"
 ```
 
 Python 3.10 or newer.
@@ -243,7 +243,7 @@ Quick Start, in Test mode:
 2. Install the SDK:
 
    ```bash
-   pip install "git+https://github.com/crxfoundation/crx-python@v0.5.4"
+   pip install "git+https://github.com/crxfoundation/crx-python@v0.6.0"
    ```
 
 3. Load the guardian wallet. Set the key from a file your firm controls: `export GUARDIAN_KEY="$(cat guardian.key)"`.
