@@ -5,6 +5,8 @@
 - `quote()`, `ask()` and `market()` take `USDC/USDT` (or `usdcusdt`) for the API code `USD/UST`. Return values and fields keep `USD/UST`.
 - `crx.pair_label(pair)` returns the name a person reads: `USDC/USDT` for `USD/UST`, else the pair.
 - Error texts and the `quote_live()` lines name `USDC/USDT` in place of `USD/UST`. `details["pair"]` keeps the API code.
+- With the `crx` logger at DEBUG, the SDK logs one line for each new TLS connection: the TLS version and the key exchange group (Python 3.15 or later), or the linked OpenSSL version and whether it offers hybrid post-quantum key exchange. Nothing changes at other log levels.
+- README: hybrid post-quantum TLS (X25519MLKEM768) needs a Python linked to OpenSSL 3.5 or later. An older OpenSSL connects with classical TLS.
 
 ## 0.5.4
 
