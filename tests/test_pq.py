@@ -42,8 +42,10 @@ def read_header(value: str) -> tuple[str, bytes]:
 
 
 def message_of(case: dict) -> bytes:
-    """A fixture message: ``msg_hex``, else ``msg`` as UTF-8."""
-    return bytes.fromhex(case["msg_hex"]) if "msg_hex" in case else case["msg"].encode()
+    """A fixture message: ``msg_hex``, else ``msg_b64`` (rust-aws-lc), else ``msg`` as UTF-8."""
+    if "msg_hex" in case:
+        return bytes.fromhex(case["msg_hex"])
+    return base64.b64decode(case["msg_b64"]) if "msg_b64" in case else case["msg"].encode()
 
 
 def key_file(tmp_path, seed: bytes = SEED):
