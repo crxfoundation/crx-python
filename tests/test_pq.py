@@ -124,7 +124,8 @@ def test_bind_pq_key_sends_both_signatures_over_the_binding_text(make_client, se
     assert body["mldsa_pub"] == base64.urlsafe_b64encode(pk).rstrip(b"=").decode()
     assert recover(_pq.eip191_digest(text), bytes.fromhex(body["wallet_sig"][2:])) == account.address.lower()
     assert holds(pk, base64.b64decode(body["mldsa_sig"], validate=True), text.encode(), b"crx/key-binding/v1")
-    assert "x-crx-sig" in req["headers"] and "x-crx-pq-sig" not in req["headers"]
+    sent = {h.lower() for h in req["headers"]}
+    assert not {h for h in sent if h.startswith("x-crx-")} and "authorization" not in sent, sent  # body only
     with pytest.raises(crx.PqKeyRefused) as refused:
         c.bind_pq_key(expires)
     assert refused.value.gateway_code == "pq_key_cap"

@@ -1596,7 +1596,8 @@ class Client:
         after now, at most 366 days ahead): ``POST /v1/pq-keys``.
 
         The wallet signs the binding text EIP-191 and the ML-DSA-65 key signs it under ``crx/key-binding/v1``.
-        The call carries no ``x-crx-pq-sig`` and no session token. Binding the same key again answers 200 and
+        The call sends the JSON body only, which holds both signatures: no sign-in envelope, no ``x-crx-pq-sig``
+        and no session token. Binding the same key again answers 200 and
         moves ``expires_at``. Returns the gateway's answer: ``kid``, ``alg``, ``address``, ``chain_id`` and
         ``expires_at``.
 
@@ -1624,7 +1625,7 @@ class Client:
             "mldsa_sig": base64.b64encode(pq.sign(text.encode(), _pq.CTX_KEY_BINDING)).decode(),
         }
         raw = json.dumps(body, separators=(",", ":")).encode()
-        r = self._gw._send("POST", _pq.PQ_KEYS_PATH, raw, None, None, self._gw.headers("POST", _pq.PQ_KEYS_PATH, raw))
+        r = self._gw._send("POST", _pq.PQ_KEYS_PATH, raw, None, None, {})
         answer = self._gw.parse(r, ok=(200, 201))
         if answer.get("kid") != pq.kid:
             raise BadAnswer("POST /v1/pq-keys answered another kid")
