@@ -6,6 +6,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 from pathlib import Path
 
 import pytest
@@ -230,3 +231,24 @@ def test_pq_check_key_path_prints_pq_key_beside_the_seat_key_file(seat_file, exp
         (tmp_path / ".env").chmod(0o600)
     assert pq_check.main(["--key-path"]) == 0
     assert capsys.readouterr().out == expect.format(cwd=Path.cwd(), home=tmp_path / "home") + "\n"
+
+
+@pytest.mark.parametrize("key, pq, warns", [(True, False, 1), (True, True, 0), (False, False, 0)])
+def test_a_signing_client_without_a_pq_key_warns_once_at_start_with_the_guide(
+        make_client, tmp_path, caplog, monkeypatch, key, pq, warns):
+    monkeypatch.delenv("CRX_PQ_KEY_FILE", raising=False)
+    caplog.set_level(logging.WARNING, logger="crx")
+    make_client(key=key, **({"pq_key_file": key_file(tmp_path)} if pq else {}))
+    hits = [r.getMessage() for r in caplog.records if "post-quantum key" in r.getMessage()]
+    assert len(hits) == warns
+    assert all("CRX_PQ_KEY_FILE" in m and m.endswith("docs/upgrade-post-quantum.md") for m in hits)
+
+
+def test_gateway_calls_name_the_sdk_version_unless_the_callers_session_sets_a_user_agent(make_client, session):
+    session.routes[("GET", "/positions")] = {"positions": []}
+    c = make_client()
+    c._gw.request("GET", "/positions")
+    assert session.calls[-1]["headers"]["user-agent"].startswith(f"crx-python/{crx.__version__} python-requests/")
+    session.headers = {"User-Agent": "desk/1"}
+    c._gw.request("GET", "/positions")
+    assert "user-agent" not in session.calls[-1]["headers"]

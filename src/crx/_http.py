@@ -144,6 +144,12 @@ def takes_session(method: str, path: str) -> bool:
     return path != "/session" and not (method in ("PUT", "DELETE") and path.startswith("/viewers/"))
 
 
+def user_agent() -> str:
+    """The User-Agent of a gateway call: ``crx-python/<version> python-requests/<version>``."""
+    from . import __version__
+    return f"crx-python/{__version__} {requests.utils.default_user_agent()}"
+
+
 class Gateway:
     """Gateway HTTP client. With ``login``, one signed ``POST /session`` mints a token for later calls.
     A gateway with session tokens off gets signed headers on every call."""
@@ -247,6 +253,9 @@ class Gateway:
         headers = {"accept": "application/json", **auth}
         if raw:
             headers["content-type"] = "application/json"
+        # The gateway reads the SDK and its version here; a User-Agent the caller set on its session stays.
+        if (getattr(self._session, "headers", None) or {}).get("User-Agent") in (None, requests.utils.default_user_agent()):
+            headers["user-agent"] = user_agent()
         url = self.base_url + path + ("?" + urlencode(query) if query else "")
         failed = None
         try:

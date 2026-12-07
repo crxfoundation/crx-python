@@ -170,7 +170,9 @@ def test_a_placeholder_crx_rpc_is_ignored_with_one_line(gw_session, tmp_path, ac
     with caplog.at_level(logging.WARNING, logger="crx"):
         c = main(gw_session, tmp_path, account, network=network)
     assert c._rpc._url == want and c._rpc.on_gateway is (network == "mainnet")
-    assert [r.getMessage() for r in caplog.records] == ["CRX_RPC holds a placeholder (< or >) and is ignored"]
+    # The start-up line of a seat with no post-quantum key (0.6.2) is its own behaviour (test_pq.py).
+    assert [m for m in (r.getMessage() for r in caplog.records) if "post-quantum key" not in m] == [
+        "CRX_RPC holds a placeholder (< or >) and is ignored"]
     assert "example" not in caplog.text and "api-key" not in caplog.text
 
 

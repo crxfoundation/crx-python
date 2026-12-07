@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.2 (7 Dec 2026)
+
+- A `Client` with a signing key and no post-quantum key logs one warning at start: from the cut-over date each signed call needs a post-quantum key, with the link to `docs/upgrade-post-quantum.md`.
+- Gateway calls send the User-Agent `crx-python/<version> python-requests/<version>`. A User-Agent set on your own session stays.
+- The install line names `@v0.6.2`. No existing call, field, error code or argument default changes.
+
 ## 0.6.1 (7 Dec 2026)
 
 - `python -m crx.pq_check` checks the post-quantum sign-in setup and prints one line, `PASS` or `FAIL`, with exit code 0 or 1. It checks that the key file is owner-only and holds an ML-DSA-65 key, that the gateway serves `POST /v1/pq-keys`, and that one signed `GET /positions` carries `x-crx-pq-sig`, verifies under the key's public half and answers 200. It changes no file and prints no key material.

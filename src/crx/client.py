@@ -51,6 +51,7 @@ log = logging.getLogger("crx")
 # rpc_url GATEWAY_RPC: the gateway's /rpc route at base_url, each call authenticated like a REST call.
 GATEWAY_RPC = "<base_url>" + GATEWAY_PATH
 ENV_PQ_KEY_FILE = "CRX_PQ_KEY_FILE"  # the ML-DSA-65 key file of x-crx-pq-sig
+PQ_UPGRADE_URL = "https://github.com/crxfoundation/crx-python/blob/main/docs/upgrade-post-quantum.md"
 MAINNET_CORE = "0x0d716cA9Fc2BFD8c66D2AF2fB38b56D08809A8cc"
 NETWORKS = {
     "testnet": {
@@ -488,6 +489,9 @@ class Client:
             if self._signer is None:
                 raise ConfigError(f"a post-quantum key ({ENV_PQ_KEY_FILE}) needs the seat key or a signer")
             self._gw.pq = _pq.PqSigner(_pq.load_pq_key(_read_key_file(Path(pq_key_file).expanduser()).encode()))
+        elif self._signer is not None:
+            log.warning("no post-quantum key is set (pq_key_file= or %s); from the cut-over date each signed call "
+                        "needs one: %s", ENV_PQ_KEY_FILE, PQ_UPGRADE_URL)
         if self._signer is not None and custody != self.address:
             self._custody = self._gw.custody = custody
         self._state_dir = Path(state_dir or env.get("CRX_STATE_DIR") or DEFAULT_STATE_DIR).expanduser()
