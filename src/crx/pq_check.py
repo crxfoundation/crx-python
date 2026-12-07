@@ -140,8 +140,8 @@ def run(network: str = "testnet", pq_key_file: str | os.PathLike | None = None, 
     except PqSignatureRequired:
         raise Check("the gateway requires the post-quantum part and read none") from None
     except PqSignatureInvalid:
-        raise Check(f"the gateway refused key {c.pq_kid}: bind it with bind_pq_key, or bind it again when its "
-                    "binding expired") from None
+        raise Check(f"the gateway refused key {c.pq_kid}: it is not bound on this network, its binding expired, or "
+                    "CRX has not approved it yet (maker seats); bind it with bind_pq_key") from None
     except CrxError as e:
         raise Check(f"GET /positions failed: {e.code}: {e}") from None
     kid = signed_part(c, rec.sent[first:])

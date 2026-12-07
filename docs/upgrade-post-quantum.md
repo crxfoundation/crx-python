@@ -19,7 +19,7 @@ Find three things in the client:
 2. How it loads the seat key: `CRX_WALLET_PK_FILE`, `CRX_WALLET_PK` or `key_file=`. The `.env` file in the client's working directory can hold these settings.
 3. The network each `crx.Client` uses: `"testnet"` or `"mainnet"`.
 
-Run each command below from the client's working directory, so that the SDK reads the same `.env` file as the client.
+Run each command below from the client's working directory, on the machine or in the container that runs the client, so that the SDK reads the same `.env` file and sees the same paths as the client. A relative path in `CRX_WALLET_PK_FILE`, `CRX_PQ_KEY_FILE` or `pq_key_file=` resolves against the working directory of the process.
 
 ## 1. Pin the SDK with the `pq` extra
 
@@ -29,11 +29,13 @@ Replace the crx-python line in the dependency file with:
 crx-python[pq] @ git+https://github.com/crxfoundation/crx-python@v0.6.1
 ```
 
-The `pq` extra installs `cryptography>=48`, which holds ML-DSA-65. Then install:
+The `pq` extra installs `cryptography>=48`, which holds ML-DSA-65. Then install from that file, so that the file stays the one record of the version:
 
 ```bash
-pip install "crx-python[pq] @ git+https://github.com/crxfoundation/crx-python@v0.6.1"
+pip install -r requirements.txt
 ```
+
+For a `pyproject.toml`, put the same string in its `dependencies` and run the client's usual install command, for example `pip install .`.
 
 Check:
 
@@ -45,7 +47,13 @@ The first number is `0.6.1` or later. The second is `48` or later. v0.6.0 signs 
 
 ## 2. Make the key, once
 
-Put `pq.key` in the same folder as the seat key file. When the seat key comes from `CRX_WALLET_PK` with no file, use `~/.crx/pq.key`.
+Use an absolute path for `pq.key`, in the same folder as the seat key file. This command prints that path from the seat key path the client uses (from `.env` or the environment):
+
+```bash
+python -c "import os, sys; print(os.path.join(os.path.dirname(os.path.abspath(sys.argv[1])), 'pq.key'))" seat.key
+```
+
+When the client runs in a container, run it inside that container: the path must be the one the client's process sees. When the seat key comes from `CRX_WALLET_PK` with no file, use `~/.crx/pq.key`. The commands below write this path as `/path/to/pq.key`.
 
 ```bash
 python -c "import crx; print(crx.generate_pq_key('/path/to/pq.key').kid)"
@@ -71,11 +79,24 @@ python -c "import time, crx; c = crx.Client(network='testnet', pq_key_file='/pat
 
 For mainnet, use `crx.Client(network='mainnet', allow_mainnet=True, pq_key_file='/path/to/pq.key')`. A binding holds on one network only: bind on each network the client uses.
 
-The answer holds `kid`, `alg`, `address`, `chain_id` and `expires_at`. All are public. The first bind answers HTTP 201. A repeat answers 200 and moves `expires_at`.
+`bind_pq_key` returns a dict with `kid`, `alg`, `address`, `chain_id` and `expires_at`. All are public. A repeat bind of the same key returns the same `kid` and moves `expires_at`.
 
-`expires_at` is Unix seconds, after now and at most 366 days ahead. Record the date. Before that date, run the same command again with the same key: the binding then holds for up to 366 more days. A binding that has expired stops each signed call with `pq_signature_invalid` until you bind the key again.
+`expires_at` is Unix seconds, after now and at most 366 days ahead. This command prints it as a date:
+
+```bash
+python -c "import datetime, sys; print(datetime.datetime.fromtimestamp(int(sys.argv[1]), datetime.timezone.utc))" <expires_at>
+```
+
+Record the date in the firm's own runbook or calendar, with a reminder to bind again at least 30 days before it. To bind again, run the same command with the same key: the binding then holds for up to 366 more days. A binding that has expired stops each signed call with `pq_signature_invalid` until you bind the key again.
 
 Check: the answer's `kid` equals the kid from step 2.
+
+### Maker seats
+
+On a taker or viewer seat, the binding takes effect at once. On a maker seat, a new key waits for CRX approval: the bind answer marks the key as pending, and until CRX approves it, the gateway refuses a signature by that key as it refuses an unknown key (`pq_signature_invalid`). CRX states no time for the approval. Until the approval:
+
+- Do not do step 4. The maker's processes keep signing without `pq_key_file`.
+- Run `python -m crx.pq_check --network <network> --pq-key-file /path/to/pq.key` once a day. When it prints `PASS`, CRX has approved the key: do step 4.
 
 ## 4. Give every Client the key
 
@@ -85,7 +106,7 @@ Add one line to the `.env` file the client already reads, or to the environment 
 CRX_PQ_KEY_FILE=/path/to/pq.key
 ```
 
-Use the absolute path. Code that passes settings in place of `.env` can pass `pq_key_file="/path/to/pq.key"` to each `crx.Client(...)` instead. Cover every process: traders, makers, workers and scheduled jobs. A machine that holds a copy of the seat key also holds a copy of `pq.key`, with mode 0600. Restart each running process so that it reads the setting.
+Use the absolute path from step 2. Code that passes settings in place of `.env` can pass `pq_key_file="/path/to/pq.key"` to each `crx.Client(...)` instead. Cover every process: traders, makers, workers and scheduled jobs. A machine that holds a copy of the seat key also holds a copy of `pq.key`, with mode 0600. Restart each running process so that it reads the setting.
 
 Check, with the client's network:
 
@@ -121,7 +142,7 @@ The SDK raises a `crx.CrxError`. Read `e.code` and `e.gateway_code`. Do not retr
 | `config`: the key file is open to other users | Other users can read `pq.key`. | `chmod 600 /path/to/pq.key`. |
 | `config`: the key file holds no ML-DSA-65 private key | `pq.key` is not the file step 2 wrote. | Point `CRX_PQ_KEY_FILE` at that file. When that file is lost, do step 2 with a new path, then steps 3 and 4. |
 | `pq_signature_required` | CRX requires the post-quantum part and the call carried none. | Set `CRX_PQ_KEY_FILE` for that process (step 4). |
-| `pq_signature_invalid` | The key is not bound on this network, its binding expired, or `pq.key` is not the bound key. | Run step 3 with the same key. Its answer names the kid now bound. |
+| `pq_signature_invalid` | The key is not bound on this network, its binding expired, `pq.key` is not the bound key, or (maker seat) CRX has not approved the key yet. | Run step 3 with the same key. Its answer names the kid now bound. On a maker seat, see [Maker seats](#maker-seats). |
 | `pq_key_refused`, `gateway_code` `pq_key_invalid` | The gateway cannot read the binding: a field, the key or the chain. | Check the network and the SDK version (step 1). Run the self-check; when it reports the key format, do step 2 with a new path, then steps 3 and 4. |
 | `pq_key_refused`, `gateway_code` `pq_binding_expired` | `expires_at` is not after now, or is more than 366 days ahead. | Check the machine's clock, then bind with `int(time.time()) + 365 * 86400`. |
 | `pq_key_refused`, `gateway_code` `pq_binding_signature_invalid` | The wallet signature or the ML-DSA-65 signature does not verify. | Check that the Client loads the seat key of the approved seat. Run the bind once more. When it fails again, contact CRX. |
