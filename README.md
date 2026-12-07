@@ -1,12 +1,16 @@
 # CRX Python SDK
 
+From the cut-over date, coming soon, each signed call needs a registered post-quantum key. Set it up once: [Post-quantum sign-in](#post-quantum-sign-in).
+
 Trade FX forwards on CRX from Python.
 
 ## Install
 
 ```bash
-pip install "git+https://github.com/crxfoundation/crx-python@v0.6.1"
+pip install "crx-python[pq] @ git+https://github.com/crxfoundation/crx-python@v0.6.1"
 ```
+
+The `pq` extra installs cryptography 48 or later, for the post-quantum key.
 
 Python 3.10 or newer.
 
@@ -39,8 +43,22 @@ One `NAME=VALUE` per line; `#` starts a comment; quotes are optional. Nothing is
 
 ## Quickstart
 
+Make and register the post-quantum key once, beside the seat key:
+
+```python
+import time
+
+import crx
+
+crx.generate_pq_key("/path/to/pq.key")                          # mode 0600; prints nothing
+c = crx.Client(network="testnet", pq_key_file="/path/to/pq.key")
+print(c.bind_pq_key(int(time.time()) + 365 * 86_400)["kid"])     # once per network
+```
+
+Then set `CRX_PQ_KEY_FILE=/path/to/pq.key` for every client process and run the Quickstart:
+
 ```bash
-CRX_WALLET_PK=0x... python -m crx.quickstart
+CRX_WALLET_PK=0x... CRX_PQ_KEY_FILE=/path/to/pq.key python -m crx.quickstart
 ```
 
 The script runs the API Quickstart on testnet: deposit, request a quote, accept, read positions and margin, withdraw. With no key set, it asks for the key and hides the input. Each step prints the route it calls and its result:

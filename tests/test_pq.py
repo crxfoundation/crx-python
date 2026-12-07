@@ -6,6 +6,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+from pathlib import Path
 
 import pytest
 from cryptography.hazmat.primitives import serialization
@@ -212,3 +213,20 @@ def test_pq_check_fails_each_broken_step_with_one_line_and_exit_1(
     assert not any(s in out.out + out.err for s in secrets)
     if case == "key file open to others":
         assert (tmp_path / "pq.key").stat().st_mode & 0o777 == 0o644  # the check changes no file
+
+
+@pytest.mark.parametrize("seat_file, expect", [
+    ("keys/seat.key", "{cwd}/keys/pq.key"),  # relative to the working directory
+    (None, "{home}/.crx/pq.key"),
+])
+def test_pq_check_key_path_prints_pq_key_beside_the_seat_key_file(seat_file, expect, monkeypatch, tmp_path, capsys):
+    from crx import pq_check
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("CRX_WALLET_PK_FILE", raising=False)
+    if seat_file:
+        (tmp_path / ".env").write_text(f"CRX_WALLET_PK_FILE={seat_file}\n")
+        (tmp_path / ".env").chmod(0o600)
+    assert pq_check.main(["--key-path"]) == 0
+    assert capsys.readouterr().out == expect.format(cwd=Path.cwd(), home=tmp_path / "home") + "\n"

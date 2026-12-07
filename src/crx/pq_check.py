@@ -1,6 +1,7 @@
 """Check the post-quantum sign-in of this machine's seat.
 
     python -m crx.pq_check [--network testnet|mainnet] [--pq-key-file PATH]
+    python -m crx.pq_check --key-path
 
 It reads the settings a Client reads: the environment, then ``.env`` in the working directory. The seat key comes
 from ``CRX_WALLET_PK`` or ``CRX_WALLET_PK_FILE``, the post-quantum key from ``--pq-key-file`` or
@@ -13,6 +14,10 @@ from ``CRX_WALLET_PK`` or ``CRX_WALLET_PK_FILE``, the post-quantum key from ``--
    under the key's public half, and the gateway answers 200. The read needs no deposit.
 
 It prints one line, ``PASS ...`` or ``FAIL ...``, and exits 0 or 1. It changes no file and prints no key material.
+
+``--key-path`` prints the absolute path for a new post-quantum key: ``pq.key`` beside the seat key file that
+``CRX_WALLET_PK_FILE`` names (the environment, then ``.env``; relative to the working directory), else
+``~/.crx/pq.key``. It sends nothing.
 """
 
 from __future__ import annotations
@@ -29,6 +34,7 @@ from urllib.parse import urlsplit
 import requests
 
 from . import _env, _pq
+from ._keys import ENV_KEY_FILE
 from .client import ENV_PQ_KEY_FILE, NETWORKS, Client
 from ._http import rest_message
 from .errors import CrxError, PqSignatureInvalid, PqSignatureRequired
@@ -140,8 +146,8 @@ def run(network: str = "testnet", pq_key_file: str | os.PathLike | None = None, 
     except PqSignatureRequired:
         raise Check("the gateway requires the post-quantum part and read none") from None
     except PqSignatureInvalid:
-        raise Check(f"the gateway refused key {c.pq_kid}: it is not bound on this network, its binding expired, or "
-                    "CRX has not approved it yet (maker seats); bind it with bind_pq_key") from None
+        raise Check(f"the gateway refused key {c.pq_kid}: bind it with bind_pq_key, or bind it again when its "
+                    "binding expired") from None
     except CrxError as e:
         raise Check(f"GET /positions failed: {e.code}: {e}") from None
     kid = signed_part(c, rec.sent[first:])
@@ -149,11 +155,26 @@ def run(network: str = "testnet", pq_key_file: str | os.PathLike | None = None, 
             f"({c.network}, {c._gw.host})")
 
 
+def key_path() -> Path:
+    """Return the absolute path for a new ``pq.key``: beside the ``CRX_WALLET_PK_FILE`` seat key, else in ``~/.crx``."""
+    seat = _env.load().get(ENV_KEY_FILE)
+    folder = Path(seat).expanduser().absolute().parent if seat else Path("~/.crx").expanduser()
+    return folder / "pq.key"
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="python -m crx.pq_check", description="Check the post-quantum sign-in.")
     p.add_argument("--network", default="testnet", choices=sorted(NETWORKS), help="default: testnet")
     p.add_argument("--pq-key-file", help=f"default: {ENV_PQ_KEY_FILE}")
+    p.add_argument("--key-path", action="store_true", help="print the path for a new pq.key, beside the seat key")
     a = p.parse_args(argv)
+    if a.key_path:
+        try:
+            print(key_path())
+        except CrxError as e:
+            print(f"FAIL {e}")
+            return 1
+        return 0
     try:
         line = run(a.network, a.pq_key_file)
     except Check as e:

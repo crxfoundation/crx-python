@@ -3,7 +3,10 @@
 ## 0.6.1 (7 Dec 2026)
 
 - `python -m crx.pq_check` checks the post-quantum sign-in setup and prints one line, `PASS` or `FAIL`, with exit code 0 or 1. It checks that the key file is owner-only and holds an ML-DSA-65 key, that the gateway serves `POST /v1/pq-keys`, and that one signed `GET /positions` carries `x-crx-pq-sig`, verifies under the key's public half and answers 200. It changes no file and prints no key material.
-- `docs/upgrade-post-quantum.md`: the upgrade of an existing client, step by step, with the action for each error and the rollback. `AGENTS.md` points coding agents to it.
+- `python -m crx.pq_check --key-path` prints the path for a new post-quantum key, beside the seat key file that `CRX_WALLET_PK_FILE` names.
+- `docs/upgrade-post-quantum.md`: the upgrade of an existing client, step by step, with the action for each error and the rollback. `AGENTS.md` opens with the same steps for coding agents.
+- README: a line under the title on the post-quantum key; the Install line takes the `pq` extra; the Quickstart makes and registers the key.
+- Update from a version before 0.6.0: do the post-quantum upgrade in `docs/upgrade-post-quantum.md`. From the cut-over date, each signed call needs a registered post-quantum key.
 - The install line names `@v0.6.1`. No existing call, field, error code or argument default changes.
 
 ## 0.6.0 (6 Dec 2026)
