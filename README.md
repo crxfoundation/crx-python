@@ -5,7 +5,7 @@ Trade FX forwards on CRX from Python.
 ## Install
 
 ```bash
-pip install "git+https://github.com/crxfoundation/crx-python@v0.6.0"
+pip install "git+https://github.com/crxfoundation/crx-python@v0.6.1"
 ```
 
 Python 3.10 or newer.
@@ -205,10 +205,10 @@ The custodian must allow EIP-191 text signing. The client logs in with one signa
 
 ## Post-quantum sign-in
 
-An ML-DSA-65 (FIPS 204) key bound to the seat wallet adds a second signature to each sign-in. Install cryptography 48 or later, make the key, then bind it once.
+An ML-DSA-65 (FIPS 204) key bound to the seat wallet adds a second signature to each sign-in. Install the SDK with the `pq` extra (cryptography 48 or later), make the key, then bind it once. Step-by-step upgrade of an existing client, error actions and rollback: [docs/upgrade-post-quantum.md](docs/upgrade-post-quantum.md).
 
 ```bash
-pip install "cryptography>=48"
+pip install "crx-python[pq] @ git+https://github.com/crxfoundation/crx-python@v0.6.1"
 ```
 
 ```python
@@ -221,6 +221,8 @@ c.bind_pq_key(int(time.time()) + 365 * 86_400)  # POST /v1/pq-keys; at most 366 
 ```
 
 Each signed call then carries `x-crx-pq-sig: v1 kid=<kid> sig=<base64>`, the ML-DSA-65 signature of the login's EIP-191 digest. Bind the key before other signed calls: the gateway refuses a key it does not hold (`pq_signature_invalid`). Without `pq_key_file`, the SDK sends the same bytes as before.
+
+`python -m crx.pq_check` checks the setup: the key file, the gateway, and one signed read with the post-quantum part. It prints one `PASS` or `FAIL` line and exits 0 or 1.
 
 ## Read another wallet (viewer)
 
@@ -243,7 +245,7 @@ Quick Start, in Test mode:
 2. Install the SDK:
 
    ```bash
-   pip install "git+https://github.com/crxfoundation/crx-python@v0.6.0"
+   pip install "git+https://github.com/crxfoundation/crx-python@v0.6.1"
    ```
 
 3. Load the guardian wallet. Set the key from a file your firm controls: `export GUARDIAN_KEY="$(cat guardian.key)"`.

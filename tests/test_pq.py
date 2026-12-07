@@ -131,3 +131,84 @@ def test_bind_pq_key_sends_both_signatures_over_the_binding_text(make_client, se
     assert refused.value.gateway_code == "pq_key_cap"
     with pytest.raises(crx.ConfigError):
         c.bind_pq_key(1_796_515_200 + 367 * 86_400)
+
+
+def check_seat(monkeypatch, session, tmp_path, account):
+    """Point ``python -m crx.pq_check`` at the scripted gateway with the test seat, a pq.key and a refusing probe."""
+    from crx import pq_check
+
+    monkeypatch.chdir(tmp_path)
+    for name, value in (("CRX_WALLET_PK", account.key.hex()), ("CRX_BASE", BASE), ("CRX_RPC", "https://rpc.test/x"),
+                        ("CRX_PQ_KEY_FILE", str(key_file(tmp_path)))):
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(pq_check.requests, "Session", lambda: session)
+    session.routes[("POST", "/v1/pq-keys")] = (400, {"code": "pq_key_invalid", "message": "no key"})
+    session.routes[("GET", "/positions")] = {"positions": []}
+    return pq_check
+
+
+def secrets_of(tmp_path, account) -> list[str]:
+    pem = (tmp_path / "pq.key").read_bytes().decode()
+    body = "".join(pem.strip().splitlines()[1:-1])
+    return [account.key.hex()[2:], body[:40], body[-40:], SEED.hex()]
+
+
+def test_pq_check_passes_one_verified_signed_read_and_prints_no_key_material(
+        monkeypatch, session, tmp_path, account, capsys):
+    pq_check = check_seat(monkeypatch, session, tmp_path, account)
+    assert pq_check.main([]) == 0
+    out = capsys.readouterr()
+    pk = mldsa.MLDSA65PrivateKey.from_seed_bytes(SEED).public_key().public_bytes_raw()
+    assert out.out.startswith("PASS ") and out.out.count("\n") == 1 and _pq.kid_of(pk) in out.out
+    signed = [c for c in session.calls if c["path"] == "/positions"]
+    assert len(signed) == 1 and read_header(signed[0]["headers"]["x-crx-pq-sig"])[0] == _pq.kid_of(pk)
+    probe = [c for c in session.calls if c["path"] == "/v1/pq-keys"]
+    assert len(probe) == 1 and probe[0]["raw"] == b"{}" and not any(h.startswith("x-crx-") for h in probe[0]["headers"])
+    assert not any(s in out.out + out.err for s in secrets_of(tmp_path, account))
+
+
+def _open(tmp_path):
+    (tmp_path / "pq.key").chmod(0o644)
+
+
+def _garbled(tmp_path):
+    (tmp_path / "pq.key").write_bytes(b"not a key\n")
+
+
+def _other_message(monkeypatch):
+    monkeypatch.setattr(_pq.PqSigner, "header", lambda self, m, ctx: _pq.pq_header(self.kid, self.sign(b"x" * 32, ctx)))
+
+
+@pytest.mark.parametrize("case, expect", [
+    ("no key file set", "no post-quantum key: set CRX_PQ_KEY_FILE"),
+    ("key file missing", "does not exist: make it with crx.generate_pq_key"),
+    ("key file open to others", "is open to other users (mode 0644); run chmod 600"),
+    ("key file holds no ML-DSA-65 key", "holds no ML-DSA-65 private key"),
+    ("gateway without post-quantum sign-in", "does not serve post-quantum sign-in"),
+    ("key not bound", "refused key"),
+    ("part over another message", "does not verify under the key's public half"),
+])
+def test_pq_check_fails_each_broken_step_with_one_line_and_exit_1(
+        case, expect, monkeypatch, session, tmp_path, account, capsys):
+    pq_check = check_seat(monkeypatch, session, tmp_path, account)
+    secrets = secrets_of(tmp_path, account)
+    if case == "no key file set":
+        monkeypatch.delenv("CRX_PQ_KEY_FILE")
+    elif case == "key file missing":
+        (tmp_path / "pq.key").unlink()
+    elif case == "key file open to others":
+        _open(tmp_path)
+    elif case == "key file holds no ML-DSA-65 key":
+        _garbled(tmp_path)
+    elif case == "gateway without post-quantum sign-in":
+        session.routes[("POST", "/v1/pq-keys")] = (404, {"code": "not_found", "message": "no such endpoint"})
+    elif case == "key not bound":
+        session.routes[("GET", "/positions")] = (401, {"code": "pq_signature_invalid", "message": "unbound kid"})
+    else:
+        _other_message(monkeypatch)
+    assert pq_check.main([]) == 1
+    out = capsys.readouterr()
+    assert out.out.startswith("FAIL ") and out.out.count("\n") == 1 and expect in out.out, out.out
+    assert not any(s in out.out + out.err for s in secrets)
+    if case == "key file open to others":
+        assert (tmp_path / "pq.key").stat().st_mode & 0o777 == 0o644  # the check changes no file
