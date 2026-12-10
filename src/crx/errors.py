@@ -419,6 +419,9 @@ def first_line(text: str, limit: int = 200) -> str:
 
 
 RETRY_AFTER_MAX = 86400  # seconds
+# Cloudflare answers 409 with this page, not the gateway's JSON, when it cannot resolve the origin for a
+# moment (error 1001). The call did not reach the gateway, so it maps to ServerError: a GET goes once more.
+EDGE_DNS_PAGE = "cloudflare is unable to resolve"
 
 
 def retry_after_secs(value: Any) -> int | None:
@@ -503,6 +506,6 @@ def from_gateway(status: int, body: Any, text: str = "", *, host: str = "", retr
         return e
     if status in (401, 403):
         return AuthError(msg, **kw)
-    if status >= 500:
+    if status >= 500 or (status == 409 and gw is None and EDGE_DNS_PAGE in (text or "").lower()):
         return ServerError(msg, **kw)
     return CrxError(msg, code=gw or f"http_{status}", **kw)

@@ -73,6 +73,15 @@ def test_worker_accepts_and_restart_does_not_accept_again(setup, make_client):
     assert not any(method == "eth_sendRawTransaction" for method, _ in session.rpc_calls)
 
 
+def test_a_cloudflare_dns_page_on_trades_is_read_once_more_and_the_scan_goes_on(setup):
+    c, venue, wire, events, session, clock = setup
+    page = ("Cloudflare is unable to resolve the requested domain. The DNS records are missing, not yet "
+            "propagated, or the origin DNS is refusing queries.")
+    session.routes[("GET", "/trades")] = [(409, page), lambda req: {"trades": events, "seq": len(events)}]
+    assert len(worker_type()(c).run_once()) == 1
+    assert session.paths("GET").count("/trades") == 2
+
+
 def test_worker_accepts_a_second_request_while_the_first_trade_is_pending(setup, health, markets):
     c, first, wire, events, session, clock = setup
     first.script = [("pending", TXH)]

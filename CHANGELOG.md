@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Cloudflare's 409 page for an origin it cannot resolve (error 1001) raises `ServerError` (`server_error`), not `CrxError` (`http_409`). A GET goes once more, and the test-request worker goes on to its next scan. The gateway's own 409 answers do not change.
+
 ## 0.6.2 (7 Dec 2026)
 
 - A `Client` with a signing key and no post-quantum key logs one warning at start: from the cut-over date each signed call needs a post-quantum key, with the link to `docs/upgrade-post-quantum.md`.
