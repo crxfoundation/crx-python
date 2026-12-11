@@ -86,6 +86,11 @@ def _text(d: Decimal) -> str:
     return f"{d.normalize():f}"
 
 
+def _short(d: Decimal) -> str:
+    """``d`` to 10 significant digits, as ``_text``: a long firm price keeps the cancel reason within its cap."""
+    return _text(Decimal(format(d, ".10g")))
+
+
 def _is_url(value: Any) -> bool:
     return isinstance(value, str) and value.strip().lower().startswith(("https://", "http://"))
 
@@ -233,7 +238,7 @@ class _Bot:
         if self.dry_run:
             return self._final(k, "dry_run", "DRY-RUN", f"{facts} > {tol} bp. Would cancel; nothing sent. {tail}", p,
                                firm=firm, gap=gap)
-        reason = f"{p.pair} {p.kind} {p.price} is {gap} bp off the firm price {_text(firm)}; tolerance {tol} bp"
+        reason = f"{p.pair} {p.kind} {p.price} is {gap} bp off the firm price {_short(firm)}; tolerance {_short(self.tol)} bp"
         try:
             c = self.g.cancel(p, reason)
         except (NotGuardian, BadRequest) as e:

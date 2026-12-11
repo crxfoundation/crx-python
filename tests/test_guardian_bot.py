@@ -54,12 +54,15 @@ def run(price, tolerance=50, **kw):
     return out, lines
 
 
-def test_a_price_outside_the_tolerance_is_cancelled_at_once_with_both_prices_in_the_reason(built, node, session):
+@pytest.mark.parametrize("firm", ["5.98", "5.980000000" + "0" * 300 + "1"])  # a long firm price keeps the reason short
+def test_a_price_outside_the_tolerance_is_cancelled_at_once_with_both_prices_in_the_reason(built, node, session, firm):
     tx = node.propose(BRL["feedId"], E1, 6_160_000, NOW + 3600, block=100)
-    (d,), lines = run(5.98, pair="USD/BRL", once=True)
+    (d,), lines = run(firm, pair="USD/BRL", once=True)
     assert [s["to"] for s in node.sent] == [ROLES] and (BRL["feedId"], E1) not in node.pending
     reason = session.posts[-1]["body"]["reason"]
     assert reason == "USD/BRL fixing 6.160000 is 301.0 bp off the firm price 5.98; tolerance 50 bp"
+    if firm != "5.98":
+        return
     assert (d.action, d.firm, d.gap_bp, d.reason_recorded) == ("cancel", Decimal("5.98"), Decimal("301.0"), True)
     assert lines[-1] == d.line and lines[-1].split(" ET ")[1] == (
         f"CANCEL USD/BRL fixing: CRX 6.160000, firm 5.98, gap 301.0 bp > 50 bp. Cancel {d.cancel_tx}, "
