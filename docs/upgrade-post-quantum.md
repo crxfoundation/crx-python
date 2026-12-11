@@ -26,7 +26,7 @@ Run each command below from the client's working directory, on the machine or in
 Replace the crx-python line in the dependency file with:
 
 ```text
-crx-python[pq] @ git+https://github.com/crxfoundation/crx-python@v0.6.2
+crx-python[pq] @ git+https://github.com/crxfoundation/crx-python@v0.7.0
 ```
 
 The `pq` extra installs `cryptography>=48`, which holds ML-DSA-65. Then install from that file, so that the file stays the one record of the version:

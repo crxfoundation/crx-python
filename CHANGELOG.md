@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0 (11 Dec 2026)
+
+- `crx.guard` and the `crx-guardian` command run a price guardian in one line: each pass compares every manual price in its wait with the firm's own price (a number, a URL or a function) and cancels a price whose gap passes the tolerance, with a reason that names both prices, the gap and the tolerance. Test venue by default; `live=True` or `--live` for Live; `dry_run` sends nothing.
+- `crx.SafeProposer` puts a change in a Safe's queue: `propose(action, values)` reviews it through the decisions API, checks the Safe transaction against its hash, records it and proposes it to the Safe Transaction Service; `propose_tx` takes any Safe transaction; `add_delegate` and `remove_delegate` manage the proposing key. The owners confirm in the Safe app; the SDK never confirms. An owner key is refused (its proposal would count as its confirmation).
+- The install line names `@v0.7.0`. No existing call, field, error code or argument default changes.
+
 ## 0.6.2 (7 Dec 2026)
 
 - A `Client` with a signing key and no post-quantum key logs one warning at start: from the cut-over date each signed call needs a post-quantum key, with the link to `docs/upgrade-post-quantum.md`.

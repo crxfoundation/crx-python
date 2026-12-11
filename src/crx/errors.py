@@ -343,6 +343,53 @@ class NotGuardian(CrxError):
     code = "not_guardian"
 
 
+class ChangeNotNow(CrxError):
+    """The change does not apply to the chain now. Nothing was recorded. Read the Safe and the venue first."""
+    code = "change_not_now"
+
+
+class SafeChanged(CrxError):
+    """The Safe changed between the review and the record. Nothing was recorded. Propose again."""
+    code = "safe_changed"
+
+
+class AlreadyWaiting(CrxError):
+    """The same change already waits for the owners' signatures. Nothing was recorded. Sign the waiting one."""
+    code = "already_waiting"
+
+
+class HashMismatch(CrxError):
+    """The Safe transaction does not hash to the Safe transaction hash CRX sent. Nothing was recorded or proposed."""
+    code = "hash_mismatch"
+
+
+class OwnerKeyRefused(CrxError):
+    """The proposing key is an owner of the Safe: the Safe Transaction Service counts an owner's proposal as its
+    approval. Nothing was recorded or proposed. Add a delegate with ``add_delegate()`` and propose with that key."""
+    code = "owner_key"
+
+
+class NotDelegate(CrxError):
+    """The proposing key is no owner and no delegate of the Safe. Nothing was proposed. An owner adds the key with
+    ``add_delegate()``."""
+    code = "not_delegate"
+
+
+class ChainNotServed(ConfigError):
+    """No Safe Transaction Service serves this chain. Nothing was sent. Pass ``tx_service_url=`` for an own one."""
+    code = "chain_not_served"
+
+
+class SafeNotIndexed(CrxError):
+    """The Safe Transaction Service does not know the Safe yet. Nothing was proposed. Retry in a few minutes."""
+    code = "safe_not_indexed"
+
+
+class ServiceRefused(CrxError):
+    """The Safe Transaction Service refused the call. The message holds its reason."""
+    code = "service_refused"
+
+
 _BY_GATEWAY_CODE: dict[str, type[CrxError]] = {
     "market_paused": MarketPaused,
     "notional_below_minimum": BelowMin,

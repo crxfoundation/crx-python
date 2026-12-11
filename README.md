@@ -7,7 +7,7 @@ Trade FX forwards on CRX from Python.
 ## Install
 
 ```bash
-pip install "crx-python[pq] @ git+https://github.com/crxfoundation/crx-python@v0.6.2"
+pip install "crx-python[pq] @ git+https://github.com/crxfoundation/crx-python@v0.7.0"
 ```
 
 The `pq` extra installs cryptography 48 or later, for the post-quantum key.
@@ -226,7 +226,7 @@ The custodian must allow EIP-191 text signing. The client logs in with one signa
 An ML-DSA-65 (FIPS 204) key bound to the seat wallet adds a second signature to each sign-in. Install the SDK with the `pq` extra (cryptography 48 or later), make the key, then bind it once. Step-by-step upgrade of an existing client, error actions and rollback: [docs/upgrade-post-quantum.md](docs/upgrade-post-quantum.md).
 
 ```bash
-pip install "crx-python[pq] @ git+https://github.com/crxfoundation/crx-python@v0.6.2"
+pip install "crx-python[pq] @ git+https://github.com/crxfoundation/crx-python@v0.7.0"
 ```
 
 ```python
@@ -263,7 +263,7 @@ Quick Start, in Test mode:
 2. Install the SDK:
 
    ```bash
-   pip install "git+https://github.com/crxfoundation/crx-python@v0.6.2"
+   pip install "git+https://github.com/crxfoundation/crx-python@v0.7.0"
    ```
 
 3. Load the guardian wallet. Set the key from a file your firm controls: `export GUARDIAN_KEY="$(cat guardian.key)"`.
@@ -333,6 +333,67 @@ Live: drop `test=True` and pass `rpc_url=` or set `CRX_RPC`. Live reads work now
 - The bot uses the one power of the guardian role: the cancel of a manual price in its wait. A price the role does not cover (a trade price, a trade hold, a wallet with no role) gets a `REPORT` line and no action.
 - `once=True` (`--once`) runs one pass and returns the decisions, for a scheduled job. `every=` (`--every`) sets the seconds between passes, 15 by default.
 - `crx-guardian` exits 0 when done; 1 on a failed read, or with `--once` on a failed cancel or a missing firm price; 2 on a setup error, shown in one line.
+
+## Propose a change to the Safe
+
+The SDK puts a CRX change in the queue of a CRX Safe. The owners then confirm it in the Safe app. The SDK never confirms.
+
+1. Install:
+
+   ```bash
+   pip install "git+https://github.com/crxfoundation/crx-python@v0.7.0"
+   ```
+
+2. Set the agent key from the CRX portal: `export CRX_AGENT_KEY="crxca_..."`.
+3. Use a delegate key of the Safe, not an owner key. An owner adds the delegate once:
+
+   ```python
+   import crx
+   crx.SafeProposer(key_file="owner.key").add_delegate(safe, chain_id, "0x<delegate address>")
+   ```
+
+4. Propose the change:
+
+   ```python
+   r = crx.SafeProposer(key_file="delegate.key").propose("deposits", {"state": "open"})
+   print(r.safe_tx_hash, r.queue_url)
+   ```
+
+What happens, in order:
+
+1. CRX reviews the change and returns the Safe transaction.
+2. The SDK computes the Safe transaction hash (EIP-712) and stops if it differs from the CRX hash.
+3. The SDK checks at the Safe Transaction Service that the key is a delegate of the Safe.
+4. CRX records the proposal.
+5. The SDK signs the hash with the delegate key and posts it to the queue, with 0 confirmations.
+6. The owners confirm it in the Safe app. `r.queue_url` opens it.
+
+Test first: `propose(..., dry_run=True)` runs steps 1 to 3 and posts nothing.
+
+The Safe Transaction Service counts the signature of an owner's proposal as that owner's confirmation, and it hides an unsigned proposal from the queue. The SDK therefore refuses an owner key with `owner_key`.
+
+| Call | Returns |
+|---|---|
+| `propose(action, values, safe="committee", name=None, dry_run=False)` | A `SafeProposal`: `safe_tx_hash`, `safe`, `chain_id`, `nonce`, `title`, `plan`, `queue_url`, `recorded`, `proposed`. `safe` is `committee`, `emergency` or `steward`. Each change and its values are in `actions.json` on the CRX portal. |
+| `propose_recorded(safe_tx_hash)` | Queues a proposal that CRX holds, after the same hash check. |
+| `propose_tx(safe, chain_id, tx)` | Queues a Safe transaction of the firm's own. `tx` needs `to` and `nonce`. |
+| `add_delegate(safe, chain_id, delegate)`, `remove_delegate(safe, chain_id, delegate)` | Owner key only. `remove_delegate` returns `False` when the delegate was not listed. |
+
+- Chains: Ethereum (1), Sepolia (11155111), Base Sepolia (84532), Avalanche (43114). `tx_service_url=` names another Safe Transaction Service.
+- The key comes from `key=`, `key_file=` or `account=`, never from `CRX_WALLET_PK`. `account=` takes an object with `address` and `sign_typed_data` or `sign_hash`.
+- `url=` names the CRX portal (default `https://discover.crxfx.com`).
+
+| Code | What to do |
+|---|---|
+| `hash_mismatch` | Do not propose. Send `details` to CRX. |
+| `owner_key` | Add a delegate with `add_delegate()` and propose with the delegate key. |
+| `not_delegate` | An owner adds the key with `add_delegate()`. |
+| `change_not_now`, `safe_changed` | Review the change again. |
+| `already_waiting` | Confirm the waiting proposal in the Safe app. |
+| `chain_not_served` | Use a listed chain, or pass `tx_service_url=`. |
+| `safe_not_indexed` | Call again when the Safe Transaction Service lists the Safe. |
+| `service_refused` | Fix what the message names. |
+| `unauthorized` | Check the agent key. |
 
 ## Errors
 

@@ -1,5 +1,5 @@
 """CRX Python SDK: quote, trade, deposit and withdraw on the CRX FX forwards venue; cancel a price as a guardian, or run
-``crx.guard`` to cancel each one off the owner's price."""
+``crx.guard`` to cancel each price off the firm's own price; propose a change to a Safe."""
 
 from .client import NETWORKS, Client
 from .errors import (
@@ -11,9 +11,12 @@ from .errors import (
     ServiceUnavailable, TradeInFlight, TradeUnknown, TxFailed, UnknownOrEnded, WithdrawInProgress, WithdrawUnknown,
     NotGuardian,
     PqKeyRefused, PqSignatureInvalid, PqSignatureRequired,
+    AlreadyWaiting, ChainNotServed, ChangeNotNow, HashMismatch, NotDelegate, OwnerKeyRefused, SafeChanged,
+    SafeNotIndexed, ServiceRefused,
 )
 from .guardian import Guardian
 from .guardian_bot import guard
+from .safe import SafeProposal, SafeProposer
 from ._pq import PqKey, generate_pq_key
 from .models import (
     Ask, Balance, Close, Confirmation, ConfirmationPage, Deposit, Drop, Event, MakerQuote, Market, Position, Quote,
@@ -21,7 +24,7 @@ from .models import (
     pair_label,
 )
 
-__version__ = "0.6.2"
+__version__ = "0.7.0"
 
 __all__ = [
     "Client", "Guardian", "guard", "NETWORKS", "__version__", "pair_label",
@@ -37,4 +40,6 @@ __all__ = [
     "TradeInFlight", "TradeUnknown", "TxFailed", "UnknownOrEnded", "WithdrawInProgress", "WithdrawUnknown",
     "NotGuardian",
     "PqKeyRefused", "PqSignatureInvalid", "PqSignatureRequired", "PqKey", "generate_pq_key",
+    "SafeProposer", "SafeProposal", "AlreadyWaiting", "ChainNotServed", "ChangeNotNow", "HashMismatch", "NotDelegate",
+    "OwnerKeyRefused", "SafeChanged", "SafeNotIndexed", "ServiceRefused",
 ]
