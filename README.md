@@ -303,6 +303,67 @@ Live: drop `test=True` and pass `rpc_url=` or set `CRX_RPC`. Live reads work now
 - `account=` takes a custody or hardware signer in place of a key: an object with `address`, `sign_transaction(dict)` and `sign_message(SignableMessage)`, as an eth_account `LocalAccount`. The SDK checks each signature before it sends.
 - Live and Test addresses are pinned in the SDK. Live (chain 1): core `0x0d716cA9Fc2BFD8c66D2AF2fB38b56D08809A8cc`. The RPC must serve the mode's chain, else `config`.
 
+## Propose a change to the Safe
+
+The SDK puts a CRX change in the queue of a CRX Safe. The owners then confirm it in the Safe app. The SDK never confirms.
+
+1. Install:
+
+   ```bash
+   pip install "git+https://github.com/crxfoundation/crx-python@v0.7.0"
+   ```
+
+2. Set the agent key from the CRX portal: `export CRX_AGENT_KEY="crxca_..."`.
+3. Use a delegate key of the Safe, not an owner key. An owner adds the delegate once:
+
+   ```python
+   import crx
+   crx.SafeProposer(key_file="owner.key").add_delegate(safe, chain_id, "0x<delegate address>")
+   ```
+
+4. Propose the change:
+
+   ```python
+   r = crx.SafeProposer(key_file="delegate.key").propose("deposits", {"state": "open"})
+   print(r.safe_tx_hash, r.queue_url)
+   ```
+
+What happens, in order:
+
+1. CRX reviews the change and returns the Safe transaction.
+2. The SDK computes the Safe transaction hash (EIP-712) and stops if it differs from the CRX hash.
+3. The SDK checks at the Safe Transaction Service that the key is a delegate of the Safe.
+4. CRX records the proposal.
+5. The SDK signs the hash with the delegate key and posts it to the queue, with 0 confirmations.
+6. The owners confirm it in the Safe app. `r.queue_url` opens it.
+
+Test first: `propose(..., dry_run=True)` runs steps 1 to 3 and posts nothing.
+
+The Safe Transaction Service counts the signature of an owner's proposal as that owner's confirmation, and it hides an unsigned proposal from the queue. The SDK therefore refuses an owner key with `owner_key`.
+
+| Call | Returns |
+|---|---|
+| `propose(action, values, safe="committee", name=None, dry_run=False)` | A `SafeProposal`: `safe_tx_hash`, `safe`, `chain_id`, `nonce`, `title`, `plan`, `queue_url`, `recorded`, `proposed`. `safe` is `committee`, `emergency` or `steward`. Each change and its values are in `actions.json` on the CRX portal. |
+| `propose_recorded(safe_tx_hash)` | Queues a proposal that CRX holds, after the same hash check. |
+| `propose_tx(safe, chain_id, tx)` | Queues a Safe transaction of the firm's own. `tx` needs `to` and `nonce`. |
+| `add_delegate(safe, chain_id, delegate)`, `remove_delegate(safe, chain_id, delegate)` | Owner key only. `remove_delegate` returns `False` when the delegate was not listed. |
+
+- Chains: Ethereum (1), Sepolia (11155111), Base Sepolia (84532), Avalanche (43114). `tx_service_url=` names another Safe Transaction Service.
+- The key comes from `key=`, `key_file=` or `account=`, never from `CRX_WALLET_PK`. `account=` takes an object with `address` and `sign_typed_data` or `sign_hash`.
+- `url=` names the CRX portal (default `https://discover.crxfx.com`).
+
+| Code | What to do |
+|---|---|
+| `hash_mismatch` | Do not propose. Send `details` to CRX. |
+| `owner_key` | Add a delegate with `add_delegate()` and propose with the delegate key. |
+| `not_delegate` | An owner adds the key with `add_delegate()`. |
+| `change_not_now`, `safe_changed` | Review the change again. |
+| `already_waiting` | Confirm the waiting proposal in the Safe app. |
+| `chain_not_served` | Use a listed chain, or pass `tx_service_url=`. |
+| `safe_not_indexed` | Call again when the Safe Transaction Service lists the Safe. |
+| `service_refused` | Fix what the message names. |
+| `unauthorized` | Check the agent key. |
+
 ## Errors
 
 Every error is a `crx.CrxError`. Branch on `.code`. Show `str(e)`: on a gateway refusal it is the gateway's `message`. When the gateway names a time to call again, `details["retry_after_secs"]` holds the wait in seconds and `details["time_utc"]` the UTC time (`17:05 UTC`). `except crx.NoQuotes` also catches `rfq_cancelled`, `except crx.Declined` catches `rate_out_of_band` and `mark_unavailable`, and `except crx.ServerError` catches `service_unavailable`.

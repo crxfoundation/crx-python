@@ -1,4 +1,5 @@
-"""CRX Python SDK: quote, trade, deposit and withdraw on the CRX FX forwards venue; cancel a price as a guardian."""
+"""CRX Python SDK: quote, trade, deposit and withdraw on the CRX FX forwards venue; cancel a price as a guardian;
+propose a change to a Safe."""
 
 from .client import NETWORKS, Client
 from .errors import (
@@ -10,8 +11,11 @@ from .errors import (
     ServiceUnavailable, TradeInFlight, TradeUnknown, TxFailed, UnknownOrEnded, WithdrawInProgress, WithdrawUnknown,
     NotGuardian,
     PqKeyRefused, PqSignatureInvalid, PqSignatureRequired,
+    AlreadyWaiting, ChainNotServed, ChangeNotNow, HashMismatch, NotDelegate, OwnerKeyRefused, SafeChanged,
+    SafeNotIndexed, ServiceRefused,
 )
 from .guardian import Guardian
+from .safe import SafeProposal, SafeProposer
 from ._pq import PqKey, generate_pq_key
 from .models import (
     Ask, Balance, Close, Confirmation, ConfirmationPage, Deposit, Drop, Event, MakerQuote, Market, Position, Quote,
@@ -35,4 +39,6 @@ __all__ = [
     "TradeInFlight", "TradeUnknown", "TxFailed", "UnknownOrEnded", "WithdrawInProgress", "WithdrawUnknown",
     "NotGuardian",
     "PqKeyRefused", "PqSignatureInvalid", "PqSignatureRequired", "PqKey", "generate_pq_key",
+    "SafeProposer", "SafeProposal", "AlreadyWaiting", "ChainNotServed", "ChangeNotNow", "HashMismatch", "NotDelegate",
+    "OwnerKeyRefused", "SafeChanged", "SafeNotIndexed", "ServiceRefused",
 ]
