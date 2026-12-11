@@ -303,6 +303,37 @@ Live: drop `test=True` and pass `rpc_url=` or set `CRX_RPC`. Live reads work now
 - `account=` takes a custody or hardware signer in place of a key: an object with `address`, `sign_transaction(dict)` and `sign_message(SignableMessage)`, as an eth_account `LocalAccount`. The SDK checks each signature before it sends.
 - Live and Test addresses are pinned in the SDK. Live (chain 1): core `0x0d716cA9Fc2BFD8c66D2AF2fB38b56D08809A8cc`. The RPC must serve the mode's chain, else `config`.
 
+### Run a price guardian
+
+`crx.guard` runs a guardian as a bot in one line. Each pass reads the manual prices that wait for their write and compares each one with the firm price of its pair. A gap above the tolerance cancels the price at once, with a reason that names both prices, the gap and the tolerance.
+
+1. Install the SDK as in the Quick Start above.
+2. Test first: a dry run on the Test venue logs each cancel it would send. It sends nothing and needs no key.
+
+   ```bash
+   crx-guardian --price USD/BRL=5.98 --tolerance-bp 50 --dry-run --once
+   ```
+
+3. Run the bot with the guardian key file:
+
+   ```python
+   import crx
+   crx.guard(5.98, 50, pair="USD/BRL", key_file="guardian.key")
+   ```
+
+   ```bash
+   crx-guardian --key-file guardian.key --price USD/BRL=5.98 --price "USD/MXN=https://prices.example.com/{pair}" --tolerance-bp 50
+   ```
+
+- The Test venue is the default. Live needs `live=True` (`--live`) and an RPC.
+- The firm price is a number with `pair=`, a mapping of pair to price, an https URL, or a function that takes the pair and returns a number or `None`. In a URL, `{pair}` becomes the pair, such as `USD/BRL`. The URL answers a plain number, a JSON number, or JSON with `price` or the pair as a key.
+- Gap = |CRX price - firm price| / firm price x 10,000. Above `tolerance_bp`: cancel. At or below: keep. Each pass compares a kept price again while its wait lasts.
+- One log line per decision, in New York time: `CANCEL`, `KEEP`, `DRY-RUN`, `NO-PRICE`, `FAILED`, `REPORT`, `SKIP` (no firm price set for the pair) or `LATE` (the wait is over). A line names the pair, the kind, the CRX price, the firm price, the gap, the tolerance and the transactions. A URL shows as its host only.
+- No firm price, or a failed cancel: the next pass tries again while the wait lasts.
+- The bot uses the one power of the guardian role: the cancel of a manual price in its wait. A price the role does not cover (a trade price, a trade hold, a wallet with no role) gets a `REPORT` line and no action.
+- `once=True` (`--once`) runs one pass and returns the decisions, for a scheduled job. `every=` (`--every`) sets the seconds between passes, 15 by default.
+- `crx-guardian` exits 0 when done; 1 on a failed read, or with `--once` on a failed cancel or a missing firm price; 2 on a setup error, shown in one line.
+
 ## Errors
 
 Every error is a `crx.CrxError`. Branch on `.code`. Show `str(e)`: on a gateway refusal it is the gateway's `message`. When the gateway names a time to call again, `details["retry_after_secs"]` holds the wait in seconds and `details["time_utc"]` the UTC time (`17:05 UTC`). `except crx.NoQuotes` also catches `rfq_cancelled`, `except crx.Declined` catches `rate_out_of_band` and `mark_unavailable`, and `except crx.ServerError` catches `service_unavailable`.

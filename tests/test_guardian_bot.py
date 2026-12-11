@@ -1,0 +1,185 @@
+"""crx.guard: the one-line price guardian, on the scripted chain and portal of test_guardian."""
+
+from __future__ import annotations
+
+from decimal import Decimal
+
+import pytest
+
+import crx
+from crx import guardian as gd
+from crx import guardian_bot as gb
+
+from .conftest import Resp
+from .test_guardian import BRL, E1, HEAD, MXN, NOW, PORTAL, ROLES, TERMS, key, make, node, session  # noqa: F401
+
+PROPOSER = "0x" + "5e" * 20
+
+
+class Stop(Exception):
+    """Ends a guard loop after the planned passes."""
+
+
+@pytest.fixture
+def built(monkeypatch, make, node, session, key):
+    """Route guard()'s Guardian to the scripted node. ``built.passes`` caps the passes of a loop."""
+
+    class Built(list):
+        passes = 1
+
+    seen = Built()
+
+    def factory(key_=None, *, key_file=None, account=None, test=False, rpc_url=None, portal_url=None):
+        g = make(test=test, with_key=key_ is not None)
+        done = []
+
+        def sleep(_s):
+            done.append(_s)
+            if len(done) >= seen.passes:
+                raise Stop
+
+        g._sleep = sleep
+        seen.append(g)
+        return g
+
+    monkeypatch.setattr(gb, "Guardian", factory)
+    node.members.add(key.address.lower())
+    session.routes[("POST", "/api/v1/reasons")] = (200, {"recorded": True})
+    return seen
+
+
+def run(price, tolerance=50, **kw):
+    lines = []
+    out = gb.guard(price, tolerance, key=kw.pop("key", "k"), log=lines.append, **kw)
+    return out, lines
+
+
+def test_a_price_outside_the_tolerance_is_cancelled_at_once_with_both_prices_in_the_reason(built, node, session):
+    tx = node.propose(BRL["feedId"], E1, 6_160_000, NOW + 3600, block=100)
+    (d,), lines = run(5.98, pair="USD/BRL", once=True)
+    assert [s["to"] for s in node.sent] == [ROLES] and (BRL["feedId"], E1) not in node.pending
+    reason = session.posts[-1]["body"]["reason"]
+    assert reason == "USD/BRL fixing 6.160000 is 301.0 bp off the firm price 5.98; tolerance 50 bp"
+    assert (d.action, d.firm, d.gap_bp, d.reason_recorded) == ("cancel", Decimal("5.98"), Decimal("301.0"), True)
+    assert lines[-1] == d.line and lines[-1].split(" ET ")[1] == (
+        f"CANCEL USD/BRL fixing: CRX 6.160000, firm 5.98, gap 301.0 bp > 50 bp. Cancel {d.cancel_tx}, "
+        f"reason recorded. Proposal {tx}.")
+
+
+def test_a_price_inside_the_tolerance_is_kept_logged_once_and_cancelled_once_the_firm_price_moves(built, node):
+    node.propose(MXN["feedId"], E1, 18_018_000, NOW + 3600, block=100)
+    firm = iter([18.0, 18.0, 17.0])
+    built.passes = 3
+    lines = []
+    with pytest.raises(Stop):
+        gb.guard(lambda pair: next(firm), 50, key="k", log=lines.append)
+    words = [line.split(" ET ")[1].split()[0] for line in lines]
+    assert words == ["START", "KEEP", "CANCEL"]
+    assert "gap 10.0 bp <= 50 bp" in lines[1] and len(node.sent) == 1
+
+
+def test_a_dry_run_logs_the_cancel_it_would_send_and_sends_nothing_with_no_key(built, node, session):
+    node.propose(BRL["feedId"], E1, 6_160_000, NOW + 3600, block=100)
+    (d,), lines = run({"USD/BRL": "5.98"}, key=None, dry_run=True, once=True)
+    assert node.sent == [] and session.posts == [] and built[0].address is None
+    assert d.action == "dry_run" and "Would cancel; nothing sent." in d.line
+    assert "dry run, nothing is sent" in lines[0]
+
+
+@pytest.mark.parametrize("price, pair, route", [
+    (5.98, "USD/BRL", None),
+    ("5.98", "usd/brl", None),
+    ({"USD/BRL": Decimal("5.98")}, None, None),
+    (lambda pair: {"USD/BRL": 5.98}[pair], None, None),
+    (PORTAL + "/px/{pair}", None, ("/px/USD/BRL", (200, "5.98\n"))),
+    (PORTAL + "/px", "USD/BRL", ("/px", (200, 5.98))),
+    ({"*": PORTAL + "/px"}, None, ("/px", (200, {"price": "5.98"}))),
+    (PORTAL + "/all", None, ("/all", (200, {"USD/BRL": 5.98, "USD/MXN": 18.0}))),
+])
+def test_each_firm_price_source_gives_the_same_firm_price(built, node, session, price, pair, route):
+    node.propose(BRL["feedId"], E1, 6_160_000, NOW + 3600, block=100)
+    if route:
+        session.routes[("GET", route[0])] = route[1]
+    (d,), _ = run(price, pair=pair, dry_run=True, once=True)
+    assert (d.action, d.firm) == ("dry_run", Decimal("5.98"))
+
+
+@pytest.mark.parametrize("case", ["trade price", "trade hold", "no role"])
+def test_a_price_outside_the_guardian_role_is_reported_and_nothing_is_sent(built, node, key, case):
+    if case == "trade price":
+        node.propose(TERMS, gd.TRADE_PRICE_TAG | E1, 6_160_000, NOW + 3600, block=100)
+    elif case == "trade hold":
+        node.propose(BRL["feedId"], gd.TRADE_HOLD_TAG | E1, 6_160_000, NOW + 3600, block=100)
+    else:
+        node.members.clear()
+        node.propose(BRL["feedId"], E1, 6_160_000, NOW + 3600, block=100)
+    (d,), lines = run(lambda pair: 5.98, once=True)
+    assert d.action == "report" and node.sent == []
+    assert " ET REPORT " in lines[-1] and lines[-1].endswith(f"Proposal {d.proposal.tx}.")
+
+
+def test_the_test_venue_is_the_default_and_live_needs_live_true(built):
+    run(5.98, pair="USD/BRL", once=True)
+    with pytest.raises(crx.ConfigError):  # the scripted node serves the test chain, not Live
+        run(5.98, pair="USD/BRL", once=True, live=True)
+    assert [g.mode for g in built] == ["test", "live"]
+
+
+def test_a_missing_firm_price_or_a_failed_cancel_sends_nothing_final_and_the_next_pass_tries_again(
+        built, node, session, monkeypatch):
+    node.propose(BRL["feedId"], E1, 6_160_000, NOW + 3600, block=100)
+    answers = [(503, {}), (503, {})]
+    portal_get = session.get
+    session.get = lambda url, params=None, **kw: (
+        Resp(*answers.pop(0)) if url.endswith("/px") and answers else portal_get(url, params=params, **kw))
+    session.routes[("GET", "/px")] = (200, 5.98)
+    built.passes = 4
+    factory = gb.Guardian
+
+    def flaky(*a, **kw):  # the first cancel fails
+        g = factory(*a, **kw)
+        real, tries = g.cancel, []
+
+        def cancel(p, reason):
+            tries.append(p)
+            if len(tries) == 1:
+                raise crx.TxFailed("cancel would revert: test")
+            return real(p, reason)
+
+        g.cancel = cancel
+        return g
+
+    monkeypatch.setattr(gb, "Guardian", flaky)
+    lines = []
+    with pytest.raises(Stop):
+        gb.guard(PORTAL + "/px", 50, key="k", log=lines.append)
+    words = [line.split(" ET ")[1].split()[0] for line in lines]
+    assert words == ["START", "NO-PRICE", "FAILED", "CANCEL"]  # the second 503 repeats the first: no new line
+    assert "safe.test answered HTTP 503" in lines[1] and "/px" not in lines[1]
+    assert len(node.sent) == 1
+
+
+@pytest.mark.parametrize("argv, code, out", [
+    (["--price", "USD/BRL=5.98", "--tolerance-bp", "50", "--dry-run", "--once"], 0, "DRY-RUN USD/BRL"),
+    (["--price", "USD/BRL=" + PORTAL + "/down", "--tolerance-bp", "50", "--dry-run", "--once"], 1, "NO-PRICE"),
+    (["--price", "USD/BRL=5.98", "--tolerance-bp", "50", "--once"], 2, "--key-file is needed"),
+    (["--price", "5.98", "--tolerance-bp", "50", "--dry-run"], 2, "is not PAIR=PRICE"),
+    (["--price", "EUR/USD=1.1", "--tolerance-bp", "50", "--dry-run"], 2, "Unknown pair 'EUR/USD'"),
+    (["--price", "USD/BRL=http://px.example", "--tolerance-bp", "50", "--dry-run"], 2, "must be https"),
+    (["--price", "USD/BRL=5.98", "--tolerance-bp", "0", "--dry-run"], 2, "tolerance_bp"),
+    (["--price", "USD/BRL=5.98", "--tolerance-bp", "50", "--dry-run", "--every", "0"], 2, "every is 1 second"),
+    (["--tolerance-bp", "50"], 2, "--price"),
+])
+def test_the_cli_parses_its_flags_and_exits_with_one_line_on_an_error(built, node, capsys, argv, code, out):
+    node.propose(BRL["feedId"], E1, 6_160_000, NOW + 3600, block=100)
+    try:
+        got = gb.main(argv)
+    except SystemExit as e:  # argparse
+        got = e.code
+    std = capsys.readouterr()
+    assert got == code
+    if code == 0 or code == 1 and out == "NO-PRICE":
+        assert out in std.out and std.err == ""
+    else:
+        assert out in std.err and "Traceback" not in std.err
+        assert len([ln for ln in std.err.splitlines() if ln.startswith("crx-guardian")]) == 1

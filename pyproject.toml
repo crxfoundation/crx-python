@@ -24,6 +24,7 @@ classifiers = [
 
 [project.scripts]
 crx-key = "crx.key:main"
+crx-guardian = "crx.guardian_bot:main"
 
 [project.optional-dependencies]
 test = ["pytest>=7", "cryptography>=48"]  # the ML-DSA-65 tests need the pq extra's pin

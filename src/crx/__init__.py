@@ -1,4 +1,5 @@
-"""CRX Python SDK: quote, trade, deposit and withdraw on the CRX FX forwards venue; cancel a price as a guardian."""
+"""CRX Python SDK: quote, trade, deposit and withdraw on the CRX FX forwards venue; cancel a price as a guardian, or run
+``crx.guard`` to cancel each one off the owner's price."""
 
 from .client import NETWORKS, Client
 from .errors import (
@@ -12,6 +13,7 @@ from .errors import (
     PqKeyRefused, PqSignatureInvalid, PqSignatureRequired,
 )
 from .guardian import Guardian
+from .guardian_bot import guard
 from ._pq import PqKey, generate_pq_key
 from .models import (
     Ask, Balance, Close, Confirmation, ConfirmationPage, Deposit, Drop, Event, MakerQuote, Market, Position, Quote,
@@ -22,7 +24,7 @@ from .models import (
 __version__ = "0.6.2"
 
 __all__ = [
-    "Client", "Guardian", "NETWORKS", "__version__", "pair_label",
+    "Client", "Guardian", "guard", "NETWORKS", "__version__", "pair_label",
     "Ask", "Balance", "Close", "Confirmation", "ConfirmationPage", "Deposit", "Drop", "Event", "MakerQuote",
     "Market", "Position", "Quote", "Rfq",
     "Trade", "Viewer", "Withdraw",
