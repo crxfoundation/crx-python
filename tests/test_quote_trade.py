@@ -494,8 +494,16 @@ def test_collateral_profile_never_downgrades(make_client, venue, session, clock)
             assert q.collateral == terms["collateral"]
             with pytest.raises(crx.RefusedToSign):
                 c.accept(q)
-            session.routes["POST", f"/rfqs/{RFQ}/collateral-cancel"] = 200, {}, ack
+            cancel = ("POST", f"/rfqs/{RFQ}/collateral-cancel")
+            session.routes[cancel] = 200, {}, ack
+            with pytest.raises(crx.BadAnswer):
+                c.reject(q)
+            session.routes[cancel] = 200, {"released": True}, ack
             c.reject(q)
             assert session.calls[-1]["headers"]["X-CRX-Collateral"] == "v1"
+    session.routes["POST", "/collateral/rfqs"] = lambda req: (200, {**venue.open_rfq(req), **terms}, ack)
+    pending = c.ask("USD/MXN", "buy", 25_000, settles=WEEK, collateral=terms["collateral"])
+    assert pending.collateral == terms["collateral"]
+    c.reject(pending)
     assert not accepts(session)
     assert not any(call["path"] == "/rfqs" for call in session.calls)

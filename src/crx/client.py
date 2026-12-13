@@ -1018,6 +1018,8 @@ class Client:
         while True:
             view = self._gw.request("GET", f"/rfqs/{rfq_id}", collateral="collateral" in (rfq or {}))
             _collateral.echo(view, rfq or {})
+            if rfq and "collateral" in rfq and view.get("rfq_id") != rfq_id:
+                raise BadAnswer("The collateral view names another RFQ")
             err = _ended(view, rfq_id)
             if err is not None:
                 raise err
@@ -1095,7 +1097,7 @@ class Client:
                        provisional=t.provisional, tx=t.tx)
             return t
 
-    def reject(self, quote: Quote) -> None:
+    def reject(self, quote: Quote | Ask) -> None:
         """Reject a cash RFQ locally or cancel a collateral RFQ at the gateway.
 
         A later ``accept()`` of any quote on the RFQ raises ``QuoteRejected``. The quote lapses at ``expires_at``.
@@ -1103,14 +1105,20 @@ class Client:
         Raises:
             BadRequest: This client already signed an accept on the RFQ.
         """
-        if not isinstance(quote, Quote):
+        if not isinstance(quote, Quote) and not (isinstance(quote, Ask) and quote.collateral is not None):
             raise BadRequest("reject() takes the Quote that quote() returned")
         with self._trade_mx:
             if quote.rfq_id in self._accepts:
                 raise BadRequest(f"rfq {quote.rfq_id} has an accept signed on this client; the accept stands. "
                                  "Read it with accept()", details={"rfq_id": quote.rfq_id})
             if quote.collateral is not None:
-                self._gw.request("POST", f"/rfqs/{quote.rfq_id}/collateral-cancel", body={}, collateral=True)
+                if self.network == "mainnet" or quote.collateral != quote.rfq.get("collateral"):
+                    raise BadRequest("Invalid collateral request")
+                _collateral.echo(quote.raw, quote.rfq)
+                self._need_seat()
+                result = self._gw.request("POST", f"/rfqs/{quote.rfq_id}/collateral-cancel", body={}, collateral=True)
+                if result.get("released") is not True:
+                    raise BadAnswer("Collateral cancellation was not confirmed")
             self._rejected[quote.rfq_id] = None
             for rid in list(self._rejected)[: max(len(self._rejected) - REJECTED_KEPT, 0)]:
                 del self._rejected[rid]
