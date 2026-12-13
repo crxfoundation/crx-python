@@ -443,3 +443,59 @@ def test_settles_reads_aware_times_and_refuses_naive_vague_or_missing_ones(make_
         with pytest.raises(crx.BadRequest, match=words) as ei:
             crx._settle.settlement(settles, m, SETTLES_NOW)
         assert ei.value.details == {"field": "settles"}, settles
+
+
+def test_collateral_profile_never_downgrades(make_client, venue, session, clock):
+    c = make_client(clock=clock)
+    def request(token):
+        return c.quote("USD/MXN", "buy", 25_000, settles=WEEK, collateral=token)
+    for token in (None, "", "USD", "buidl-avax", "BUIDL-AVAX ", 1):
+        with pytest.raises(crx.BadRequest):
+            request(token)
+    assert venue.rfq_body is None
+    with pytest.raises(crx.CrxError) as old:
+        request("BUIDL-AVAX")
+    assert old.value.status == 404 and venue.rfq_body is None
+    from crx import _collateral
+    terms = dict(collateral="BUIDL-AVAX", policy_version="1", canonical_rfq_id=RFQ)
+    anchor = "0x" + HEAD.hex()
+    ack = {"X-CRX-Collateral": "v1"}
+
+    def opened(req):
+        assert req["body"]["collateral"] == terms["collateral"]
+        assert req["headers"]["X-CRX-Collateral"] == "v1"
+        venue.draft = None
+        v = venue.open_rfq(req)
+        v.update(terms)
+        q = v["quote"]
+        q.update(terms)
+        t = q["trade_template"]
+        t.update(terms, leg_anchor=anchor)
+        own = _collateral.leg(terms, c.chain_key, "taker", c.account, "USDMXN", anchor, venue.qe)
+        t["typed_data"]["message"]["ownLegId"] = v["leg_id"] = own
+        return v
+
+    for fault in ("ack", "echo", "leg", "template", None):
+        def reply(req):
+            v = opened(req)
+            if fault == "echo":
+                v["quote"]["collateral"] = "BENJI-AVAX"
+            if fault == "leg":
+                v["leg_id"] = RFQ
+            if fault == "template":
+                v["quote"]["trade_template"]["policy_version"] = "2"
+            return 200, v, {} if fault == "ack" else ack
+        session.routes["POST", "/collateral/rfqs"] = reply
+        if fault:
+            with pytest.raises(crx.BadAnswer):
+                request(terms["collateral"])
+        else:
+            q = request(terms["collateral"])
+            assert q.collateral == terms["collateral"]
+            with pytest.raises(crx.RefusedToSign):
+                c.accept(q)
+            session.routes["POST", f"/rfqs/{RFQ}/collateral-cancel"] = 200, {}, ack
+            c.reject(q)
+            assert session.calls[-1]["headers"]["X-CRX-Collateral"] == "v1"
+    assert not accepts(session)
+    assert not any(call["path"] == "/rfqs" for call in session.calls)

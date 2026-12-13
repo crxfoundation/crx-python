@@ -10,6 +10,7 @@ from typing import Any, Callable
 
 from eth_abi.exceptions import EncodingError
 
+from . import _collateral
 from . import _eip712 as e7
 from ._http import Gateway
 from .signer import as_signer, sign_typed
@@ -198,6 +199,7 @@ class Binder:
 
         ``ask`` holds ``pair``, ``side`` (+1 or -1), ``notional``, ``expiry`` (unix ms), ``premium_bps``,
         ``rate``, ``quote_expiry_max`` (unix s), ``max_premium_bps`` (None when not served) and ``leg_id``."""
+        _collateral.refuse_execution(t, ask)
         if not isinstance(t, dict) or set(t) != {"typed_data"}:
             raise RefusedToSign("refused to sign: the trade template is not {typed_data}")
         premium, cap = ask["premium_bps"], ask.get("max_premium_bps")
