@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
+import requests
 from eth_account import Account
 from eth_account.messages import encode_typed_data
 from eth_utils import keccak
@@ -505,5 +506,40 @@ def test_collateral_profile_never_downgrades(make_client, venue, session, clock)
     pending = c.ask("USD/MXN", "buy", 25_000, settles=WEEK, collateral=terms["collateral"])
     assert pending.collateral == terms["collateral"]
     c.reject(pending)
+
+    def lost(req):
+        venue.open_rfq(req)
+        raise requests.Timeout()
+
+    session.routes["POST", "/collateral/rfqs"] = lost
+    with pytest.raises(crx.NetworkError) as error:
+        c.ask("USD/MXN", "buy", 25_000, settles=WEEK, collateral=terms["collateral"])
+    client_id = error.value.details["client_rfq_id"]
+    assert client_id == venue.rfq_body["client_rfq_id"]
+    resumed = make_client(clock=clock)
+    cancel = ("POST", "/collateral/cancel")
+    with pytest.raises(crx.BadRequest):
+        resumed.cancel_collateral("")
+    with pytest.raises(crx.ConfigError):
+        make_client(key=False).cancel_collateral(client_id)
+    assert cancel[1] not in session.paths()
+    with pytest.raises(crx.CrxError) as old:
+        resumed.cancel_collateral(client_id)
+    assert old.value.status == 404
+    for body, headers in (({"released": True, "rfq_id": RFQ}, {}),
+                          ({"released": True}, ack),
+                          ({"released": False, "rfq_id": RFQ}, ack),
+                          ({"released": True, "rfq_id": "invalid"}, ack)):
+        session.routes[cancel] = 200, body, headers
+        with pytest.raises(crx.BadAnswer):
+            resumed.cancel_collateral(client_id)
+    for rid, cid in ((RFQ, client_id), (None, "pending-2")):
+        session.routes[cancel] = 200, {"released": True, "rfq_id": rid}, ack
+        assert resumed.cancel_collateral(cid) == rid
+        call = session.calls[-1]
+        assert call["body"] == {"client_rfq_id": cid}
+        assert call["headers"]["X-CRX-Collateral"] == "v1"
+        assert call["headers"]["x-crx-address"] == c.account.lower()
+        assert call["headers"]["x-crx-sig"]
     assert not accepts(session)
     assert not any(call["path"] == "/rfqs" for call in session.calls)

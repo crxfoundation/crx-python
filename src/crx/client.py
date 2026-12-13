@@ -190,9 +190,10 @@ def _pair(pair: str) -> tuple[str, str]:
     return f"{s[:3]}/{s[3:]}", s
 
 
-def _client_id(value: Any) -> bool:
-    """True for 1 to 128 characters, each printable ASCII (0x20 to 0x7E)."""
-    return isinstance(value, str) and 1 <= len(value) <= 128 and all(" " <= ch <= "~" for ch in value)
+def _check_client_id(value: Any) -> None:
+    if not isinstance(value, str) or not 1 <= len(value) <= 128 or not all(" " <= ch <= "~" for ch in value):
+        raise BadRequest("client_rfq_id must be 1 to 128 printable characters",
+                         details={"field": "client_rfq_id", "max": 128})
 
 
 def _side(side: str) -> str:
@@ -841,7 +842,9 @@ class Client:
             expiry: Older form of ``settles``: a datetime, a timedelta from now, or unix ms. Pass one of the two.
             premium_bps: Upfront premium, -10000 to 10000 (default 0). Above 0 the taker pays.
             wait: Seconds to poll when the gateway answers before the quote window ends (default 30).
-            client_rfq_id: 1 to 128 printable ASCII characters.
+            client_rfq_id: 1 to 128 printable ASCII characters. Save this ID for ``cancel_collateral()``.
+                If a collateral open times out, ``NetworkError.details["client_rfq_id"]`` includes the ID
+                even when the SDK generated it.
             collateral: Development token ID. Omit for cash.
             collateral_wait: Seconds to send again while a new deposit is not counted yet (default 600).
 
@@ -892,9 +895,8 @@ class Client:
         if token and self.network == "mainnet":
             raise BadRequest("Collateral v1 requires a development network")
         collateral_wait = _wait(collateral_wait)
-        if client_rfq_id is not None and not _client_id(client_rfq_id):
-            raise BadRequest("client_rfq_id must be 1 to 128 printable characters",
-                             details={"field": "client_rfq_id", "max": 128})
+        if client_rfq_id is not None:
+            _check_client_id(client_rfq_id)
         slash, compact = _pair(pair)
         side = _side(side)
         amount = _amount(notional, "notional")
@@ -945,7 +947,12 @@ class Client:
                                     collateral=bool(token),
                                     timeout=max(self._gw._timeout, OPEN_TIMEOUT) if wait else None)
 
-        r = self._screen_again(send, "taker", self._clock() + collateral_wait)
+        try:
+            r = self._screen_again(send, "taker", self._clock() + collateral_wait)
+        except (NetworkError, ServerError, BadAnswer) as error:
+            if token:
+                error.details["client_rfq_id"] = req["client_rfq_id"]
+            raise
         expiry_ms = req["expiry"]
         rfq_id, leg_id, qe_max = _word(r.get("rfq_id")), _word(r.get("leg_id")), r.get("quote_expiry_max")
         if rfq_id is None or leg_id is None or type(qe_max) is not int:
@@ -1096,6 +1103,27 @@ class Client:
             rec.update(raw=t.raw, word=t.status, told=_answered(t.status), final=_final(view),
                        provisional=t.provisional, tx=t.tx)
             return t
+
+    def cancel_collateral(self, client_rfq_id: str) -> str | None:
+        """Cancel an opening collateral request as the original seat after a lost reply.
+
+        Return the RFQ ID if the request arrived first. Otherwise the gateway blocks a
+        later open with this client ID and returns ``None``.
+        """
+        self._need_seat()
+        if self.network == "mainnet":
+            raise BadRequest("Collateral v1 requires a development network")
+        _check_client_id(client_rfq_id)
+        result = self._gw.request("POST", "/collateral/cancel", body={"client_rfq_id": client_rfq_id},
+                                  collateral=True)
+        if result.get("released") is not True or "rfq_id" not in result:
+            raise BadAnswer("Collateral cancellation was not confirmed")
+        if result["rfq_id"] is None:
+            return None
+        rfq_id = _word(result["rfq_id"])
+        if rfq_id is None:
+            raise BadAnswer("Invalid collateral cancellation RFQ ID")
+        return rfq_id
 
     def reject(self, quote: Quote | Ask) -> None:
         """Reject a cash RFQ locally or cancel a collateral RFQ at the gateway.
