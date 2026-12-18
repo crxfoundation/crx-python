@@ -66,6 +66,15 @@ def test_gateway_codes_map_to_typed_errors():
         assert isinstance(e, crx.CrxError)
         e.outcome = "set by the caller"
         assert e.outcome == "set by the caller", body
+    assert _SetsOutcomeFirst("m").outcome == "set by the caller"
+
+
+class _SetsOutcomeFirst(crx.BadRequest):
+    """A caller's subclass that sets ``outcome`` before ``super().__init__()``."""
+
+    def __init__(self, message):
+        self.outcome = "set by the caller"
+        super().__init__(message)
 
 
 def _frames_text(exc):

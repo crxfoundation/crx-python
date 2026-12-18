@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Outcome `insufficient_collateral` now adds `InsufficientCollateral` when the `code` gives a general class. With a code that maps to `BadRequest` (a withdraw or deposit above the collateral: HTTP 422 `unprocessable_entity`) it raises `AmountAboveCollateral`, a subclass of both `InsufficientCollateral` and `BadRequest`; it was `BadRequest`. With a code that maps to no class it raises `InsufficientCollateral`; it was `CrxError`. A code with its own class keeps it; a 5xx stays `ServerError`. `bind_pq_key` refused with `pq_key_exists` or `pq_key_revoked` raises `PqKeyRefused`; it was `CrxError`. New `CrxError.outcome` gives the gateway's outcome word, or None. `code`, `status`, `details`, `gateway_code` and the message stay as before. No existing call, field, error code or argument default changes.
+- Outcome `insufficient_collateral` now adds `InsufficientCollateral` when the `code` gives a general class. With a code that maps to `BadRequest` (a withdraw or deposit above the collateral: HTTP 422 `unprocessable_entity`) it raises `AmountAboveCollateral`, a subclass of both `InsufficientCollateral` and `BadRequest`; it was `BadRequest`. With a code that maps to no class, a status with its own class keeps it (401 and 403 `AuthError`, 410 `QuoteExpired`, 429 `RateLimited`, a 5xx `ServerError`) and any other status raises `InsufficientCollateral`; it was `CrxError`. A code with its own class keeps it. `bind_pq_key` refused with `pq_key_exists` or `pq_key_revoked` raises `PqKeyRefused`; it was `CrxError`. New `CrxError.outcome` gives the gateway's outcome word, or None. `code`, `status`, `details`, `gateway_code` and the message stay as before. No existing call, field, error code or argument default changes.
 
 ## 0.7.0 (11 Dec 2026)
 

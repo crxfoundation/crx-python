@@ -28,6 +28,7 @@ class CrxError(Exception):
     """
 
     code = "crx_error"
+    outcome: str | None = None
 
     def __init__(
         self,
@@ -45,16 +46,8 @@ class CrxError(Exception):
         self.status = status
         self.details = details or {}
         self.gateway_code = gateway_code
-        self._outcome = outcome
-
-    @property
-    def outcome(self) -> str | None:
-        """The gateway's outcome word for the refusal, when it sent one."""
-        return self._outcome
-
-    @outcome.setter
-    def outcome(self, value: str | None) -> None:
-        self._outcome = value
+        if outcome is not None:
+            self.outcome = outcome
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}(code={self.code!r}, status={self.status!r}, message={str(self)!r})"
