@@ -62,6 +62,8 @@ def test_gateway_codes_map_to_typed_errors():
         e = from_gateway(status, body, "")
         assert (type(e), e.code, e.status, e.outcome) == (cls, code, status, body.get("outcome")), body
         assert isinstance(e, crx.CrxError)
+        e.outcome = "set by the caller"
+        assert e.outcome == "set by the caller", body
 
 
 def _frames_text(exc):

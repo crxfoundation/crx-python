@@ -52,6 +52,10 @@ class CrxError(Exception):
         """The gateway's outcome word for the refusal, when it sent one."""
         return self._outcome
 
+    @outcome.setter
+    def outcome(self, value: str | None) -> None:
+        self._outcome = value
+
     def __repr__(self) -> str:
         return f"{type(self).__name__}(code={self.code!r}, status={self.status!r}, message={str(self)!r})"
 
@@ -590,8 +594,9 @@ def from_gateway(status: int, body: Any, text: str = "", *, host: str = "", retr
     if cls is None and status >= 500:
         cls = ServerError
     code = cls.code if cls is not None else gw or f"http_{status}"
-    e = _with_outcome(cls or CrxError, outcome)(
-        msg, code=code, status=status, details=details, gateway_code=gw, outcome=outcome)
+    raised = _with_outcome(cls or CrxError, outcome)
+    e = raised(msg, code=code if code != raised.code else None, status=status, details=details, gateway_code=gw,
+               outcome=outcome)
     if isinstance(e, RateLimited):
         e.retry_after = wait_secs(details)
     return e
