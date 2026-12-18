@@ -223,7 +223,7 @@ def stream(
     cursor = int(after or 0)
     end = None if wait is None else c._clock() + max(float(wait), 0.0)
     backlog: list[Rfq] = []
-    pace = Pace(c, end, stop)
+    pace = Pace(c, end)
     while True:
         rows, cursor, rewound = _page_with_restore(c, cursor, recover_restore, pace)
         if rewound:
