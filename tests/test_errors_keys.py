@@ -51,9 +51,11 @@ CODES = [
      crx.AmountAboveCollateral, "bad_request"),
     (422, {"code": "insufficient_collateral", "outcome": "insufficient_collateral", "error": "no"},
      crx.InsufficientCollateral, "insufficient_collateral"),
-    (409, {"code": "conflict", "outcome": "market_paused", "error": "held"}, crx.MarketPaused, "conflict"),
+    (409, {"code": "conflict", "outcome": "market_paused", "error": "held"}, crx.CrxError, "conflict"),
     (409, {"code": "conflict", "outcome": "expired", "error": "rfq is cancelled"}, crx.CrxError, "conflict"),
-    (503, {"code": "upstream", "outcome": "market_paused", "error": "down"}, crx.ServerError, "server_error"),
+    (503, {"code": "upstream", "outcome": "insufficient_collateral", "error": "down"}, crx.ServerError, "server_error"),
+    (409, {"code": "pq_key_revoked", "outcome": "auth_failed", "error": "revoked"}, crx.PqKeyRefused, "pq_key_revoked"),
+    (409, {"code": "pq_key_exists", "outcome": "not_now", "error": "live key"}, crx.PqKeyRefused, "pq_key_exists"),
 ]
 
 
