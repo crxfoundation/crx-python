@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A withdraw or deposit refused with HTTP 422 and outcome `insufficient_collateral` raises `AmountAboveCollateral`, a subclass of both `InsufficientCollateral` and `BadRequest`; it was `BadRequest` only. A withdraw or close held with HTTP 409 `conflict` and outcome `market_paused` raises `MarketPaused`; it was `CrxError`. New `CrxError.outcome` gives the gateway's outcome word, or None. `code`, `status`, `details`, `gateway_code` and the message stay as before. No existing call, field, error code or argument default changes.
+
 ## 0.7.0 (11 Dec 2026)
 
 - `crx.guard` and the `crx-guardian` command run a price guardian in one line: each pass compares every manual price in its wait with the firm's own price (a number, a URL or a function) and cancels a price whose gap passes the tolerance, with a reason that names both prices, the gap and the tolerance. Test venue by default; `live=True` or `--live` for Live; `dry_run` sends nothing.

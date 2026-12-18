@@ -46,13 +46,21 @@ CODES = [
     (503, {"code": "viewers_unavailable", "error": "off"}, crx.ServerError, "server_error"),
     (502, {"code": "upstream", "error": "down"}, crx.ServerError, "server_error"),
     (409, {"code": "brand_new", "error": "x\x1b[31m"}, crx.CrxError, "brand_new"),
+    # The outcome adds its class to a general code's class; a code with its own class keeps it.
+    (422, {"code": "unprocessable_entity", "outcome": "insufficient_collateral", "error": "above free"},
+     crx.AmountAboveCollateral, "bad_request"),
+    (422, {"code": "insufficient_collateral", "outcome": "insufficient_collateral", "error": "no"},
+     crx.InsufficientCollateral, "insufficient_collateral"),
+    (409, {"code": "conflict", "outcome": "market_paused", "error": "held"}, crx.MarketPaused, "conflict"),
+    (409, {"code": "conflict", "outcome": "expired", "error": "rfq is cancelled"}, crx.CrxError, "conflict"),
+    (503, {"code": "upstream", "outcome": "market_paused", "error": "down"}, crx.ServerError, "server_error"),
 ]
 
 
 def test_gateway_codes_map_to_typed_errors():
     for status, body, cls, code in CODES:
         e = from_gateway(status, body, "")
-        assert (type(e), e.code, e.status) == (cls, code, status), body
+        assert (type(e), e.code, e.status, e.outcome) == (cls, code, status, body.get("outcome")), body
         assert isinstance(e, crx.CrxError)
 
 
