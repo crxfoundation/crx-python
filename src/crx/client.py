@@ -740,6 +740,9 @@ class Client:
         Key trades on ``trade_id``. ``trade.retracted`` can take back a ``trade.opened`` until ``trade.final``
         arrives, or a ``trade.opened`` carries ``final: true``.
 
+        A long tape reads its first 40 pages of 1000 at once and each later page 0.25 s apart, under the
+        read limit. A rate-limited page waits its Retry-After and reads again, at most 5 times a call.
+
         Args:
             after: Return only events after this ``Event.seq``. Sequence numbers count per account and role.
             market: Keep every ``rfq.opened`` a maker seat receives. By default only the seat's own RFQs show.
@@ -748,12 +751,14 @@ class Client:
 
         Raises:
             CrxError: ``after`` is past the end of the tape (code ``conflict``).
+            RateLimited: The read limit outlasts the waits, or asks a wait over 30 s.
         """
         self._need_key()
         rows: list = []
+        pace = _maker.Pace(self)
         while True:
             try:
-                page = self._gw.request("GET", "/trades", query={"after": after, "limit": 1000})
+                page = pace.get(after)
             except CrxError as e:
                 if not (recover_restore and e.status == 409 and e.code == "conflict" and
                         e.details.get("field") == "after" and after > 0):

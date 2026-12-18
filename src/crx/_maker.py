@@ -28,6 +28,10 @@ if TYPE_CHECKING:
 log = logging.getLogger("crx")
 
 PAGE = 1000  # the gateway's cap on /trades rows per page
+TAPE_BURST = 40  # pages one tape read sends back to back; the gateway's default read burst is 60
+TAPE_GAP = 0.25  # seconds before each later page: 4 a second, under the default read rate of 5 a second
+TAPE_WAITS = 5  # rate-limit waits one tape read takes before it raises
+TAPE_WAIT_MAX = 30.0  # longest Retry-After, in seconds, a tape read waits
 U64_MAX = 2**64 - 1
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 MS = timedelta(milliseconds=1)
@@ -143,8 +147,33 @@ class Keepalive:
                 log.info("keepalive: GET /trades failed (%s)", getattr(e, "code", type(e).__name__))
 
 
-def _page(c: "Client", cursor: int) -> tuple[list, int]:
-    page = c._gw.request("GET", "/trades", query={"after": cursor, "limit": PAGE})
+class Pace:
+    """The pace of one read of the ``/trades`` tape. The first ``TAPE_BURST`` pages go back to back and each
+    later page waits ``TAPE_GAP`` s, so a long tape stays under the read limit. A 429 waits its Retry-After
+    (at least 1 s) and reads the same page again, at most ``TAPE_WAITS`` times a read; a longer wait than
+    ``TAPE_WAIT_MAX`` s raises."""
+
+    def __init__(self, c: "Client"):
+        self.c, self.pages, self.waits = c, 0, 0
+
+    def get(self, after: int) -> dict:
+        if self.pages >= TAPE_BURST:
+            self.c._sleep(TAPE_GAP)
+        self.pages += 1
+        while True:
+            try:
+                return self.c._gw.request("GET", "/trades", query={"after": after, "limit": PAGE})
+            except RateLimited as e:
+                pause = max(e.retry_after or 1.0, 1.0)
+                if self.waits >= TAPE_WAITS or pause > TAPE_WAIT_MAX:
+                    raise
+                self.waits += 1
+                log.info("GET /trades: rate limited; reading the page after %s again in %g s", after, pause)
+                self.c._sleep(pause)
+
+
+def _page(c: "Client", cursor: int, pace: Pace | None = None) -> tuple[list, int]:
+    page = (pace or Pace(c)).get(cursor)
     rows, seq = page.get("trades"), page.get("seq")
     if not isinstance(rows, list) or not isinstance(seq, int) or isinstance(seq, bool):
         raise BadAnswer("/trades sent a page this SDK cannot read")
@@ -153,16 +182,18 @@ def _page(c: "Client", cursor: int) -> tuple[list, int]:
     return rows, max(cursor, seq)
 
 
-def _page_with_restore(c: "Client", cursor: int, recover_restore: bool) -> tuple[list, int, bool]:
+def _page_with_restore(
+    c: "Client", cursor: int, recover_restore: bool, pace: Pace | None = None,
+) -> tuple[list, int, bool]:
     try:
-        rows, cursor = _page(c, cursor)
+        rows, cursor = _page(c, cursor, pace)
         return rows, cursor, False
     except CrxError as e:
         if not (recover_restore and cursor > 0 and e.status == 409 and e.code == "conflict" and
                 e.details.get("field") == "after"):
             raise
         log.info("rfqs: restored tape rejected cursor %s; reading again from 0", cursor)
-        rows, cursor = _page(c, 0)
+        rows, cursor = _page(c, 0, pace)
         return rows, cursor, True
 
 
@@ -190,8 +221,9 @@ def stream(
     cursor = int(after or 0)
     end = None if wait is None else c._clock() + max(float(wait), 0.0)
     backlog: list[Rfq] = []
+    pace = Pace(c)
     while True:
-        rows, cursor, rewound = _page_with_restore(c, cursor, recover_restore)
+        rows, cursor, rewound = _page_with_restore(c, cursor, recover_restore, pace)
         if rewound:
             recover_restore = False
             backlog.clear()

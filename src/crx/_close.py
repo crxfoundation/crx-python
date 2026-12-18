@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, Iterator
 from eth_utils import keccak
 
 from . import _eip712 as e7
-from ._maker import PAGE, TRANSIENT, _page, _plain, _rate, _slash, _word, rfq_of
+from ._maker import PAGE, TRANSIENT, Pace, _page, _plain, _rate, _slash, _word, rfq_of
 from .errors import (
     BadAnswer, BadRequest, CrxError, NetworkError, NoQuotes, QuoteExpired, RefusedToSign, ServerError, clean,
 )
@@ -515,10 +515,10 @@ def close_trade(c: "Client", trade_id: Any, to: Any, wait: float, poll: float = 
 
 def _tape(c: "Client", cursor: int) -> tuple[list, int]:
     """Read the tape after ``cursor``. A transient error after the first page returns the pages read."""
-    rows, out = [], cursor
+    rows, out, pace = [], cursor, Pace(c)
     while True:
         try:
-            got, out = _page(c, out)
+            got, out = _page(c, out, pace)
         except TRANSIENT:
             if out == cursor:
                 raise
