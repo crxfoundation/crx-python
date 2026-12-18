@@ -151,10 +151,10 @@ class Pace:
     """The pace of one read of the ``/trades`` tape. The first ``TAPE_BURST`` pages go back to back and each
     later page waits ``TAPE_GAP`` s, so a long tape stays under the read limit. A 429 waits its Retry-After
     (at least 1 s) and reads the same page again, at most ``TAPE_WAITS`` times a read; a wait longer than
-    ``TAPE_WAIT_MAX`` s, or one that ends after ``until`` on the client clock, raises."""
+    ``TAPE_WAIT_MAX`` s, one that ends after ``until`` on the client clock, or one after ``stop`` is set, raises."""
 
-    def __init__(self, c: "Client", until: float | None = None):
-        self.c, self.until, self.pages, self.waits = c, until, 0, 0
+    def __init__(self, c: "Client", until: float | None = None, stop: Any = None):
+        self.c, self.until, self.stop, self.pages, self.waits = c, until, stop, 0, 0
 
     def get(self, after: int) -> dict:
         if self.pages >= TAPE_BURST:
@@ -166,7 +166,8 @@ class Pace:
             except RateLimited as e:
                 pause = max(e.retry_after or 1.0, 1.0)
                 if (self.waits >= TAPE_WAITS or pause > TAPE_WAIT_MAX or
-                        (self.until is not None and self.c._clock() + pause > self.until)):
+                        (self.until is not None and self.c._clock() + pause > self.until) or
+                        (self.stop is not None and self.stop.is_set())):
                     raise
                 self.waits += 1
                 log.info("GET /trades: rate limited; reading the page after %s again in %g s", after, pause)
@@ -222,7 +223,7 @@ def stream(
     cursor = int(after or 0)
     end = None if wait is None else c._clock() + max(float(wait), 0.0)
     backlog: list[Rfq] = []
-    pace = Pace(c, end)
+    pace = Pace(c, end, stop)
     while True:
         rows, cursor, rewound = _page_with_restore(c, cursor, recover_restore, pace)
         if rewound:
@@ -265,7 +266,7 @@ def _follow(
         if (end is not None and c._clock() >= end) or (stop is not None and stop.is_set()):
             return
         c._sleep(poll)
-        pace = Pace(c, end)
+        pace = Pace(c, end, stop)
         try:
             while True:
                 rows, cursor, rewound = _page_with_restore(c, cursor, recover_restore, pace)
