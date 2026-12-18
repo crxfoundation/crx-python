@@ -513,9 +513,10 @@ def close_trade(c: "Client", trade_id: Any, to: Any, wait: float, poll: float = 
 # ── the tape ──────────────────────────────────────────────────────────────────
 
 
-def _tape(c: "Client", cursor: int) -> tuple[list, int]:
-    """Read the tape after ``cursor``. A transient error after the first page returns the pages read."""
-    rows, out, pace = [], cursor, Pace(c)
+def _tape(c: "Client", cursor: int, until: float | None) -> tuple[list, int]:
+    """Read the tape after ``cursor``. A transient error after the first page returns the pages read. No
+    rate-limit wait ends after ``until``."""
+    rows, out, pace = [], cursor, Pace(c, until)
     while True:
         try:
             got, out = _page(c, out, pace)
@@ -541,7 +542,7 @@ def _await_award(c: "Client", rfq_id: str, quote_id: str, cursor: int, end: floa
     while True:
         start = cursor
         try:
-            rows, cursor = _tape(c, cursor)
+            rows, cursor = _tape(c, cursor, end)
         except TRANSIENT as e:
             if c._clock() >= end:
                 raise QuoteExpired("the wait ended before the round picked a quote", details={"rfq_id": rfq_id}) from None
@@ -595,7 +596,7 @@ def _landed(c: "Client", rfq_id: str, cursor: int, end: float, poll: float) -> s
     """
     while True:
         try:
-            rows, cursor = _tape(c, cursor)
+            rows, cursor = _tape(c, cursor, end)
         except TRANSIENT as e:
             if c._clock() >= end:
                 return "pending"
@@ -637,7 +638,7 @@ def requests(c: "Client", after: int | None, wait: float | None, poll: float, st
     seen: set[str] = set()
     while True:
         try:
-            rows, cursor = _tape(c, cursor)
+            rows, cursor = _tape(c, cursor, end)
         except TRANSIENT as e:
             _backoff(c, e, poll, "close_requests", end)
             rows = []
