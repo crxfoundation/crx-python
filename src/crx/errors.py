@@ -106,7 +106,9 @@ class PqKeyRefused(CrxError):
     """The gateway refused the key binding. ``gateway_code``: ``pq_key_invalid`` (a key, field or chain it cannot
     read), ``pq_binding_expired`` (``expires_at`` not after now, or over 366 days ahead),
     ``pq_binding_signature_invalid`` (either signature), ``pq_key_not_registered`` (CRX holds no live registry row for
-    the wallet) or ``pq_key_cap`` (8 live keys on the address)."""
+    the wallet), ``pq_key_cap`` (8 live keys on the address), ``pq_key_exists`` (HTTP 409: the wallet holds another
+    live key) or ``pq_key_revoked`` (HTTP 409: CRX revoked this key). For the last two, ``code`` is the gateway's
+    code."""
     code = "pq_key_refused"
 
 
@@ -121,9 +123,7 @@ class SeatNotReady(CrxError):
 
 
 class MarketPaused(CrxError):
-    """The pair is paused or this chain does not offer it. ``details['pair']`` names the pair when the gateway sends
-    it. A withdraw or a close held while a pair is paused (HTTP 409, ``code`` ``conflict``) names the pair in the
-    message only."""
+    """The pair is paused or this chain does not offer it. ``details['pair']`` names the pair."""
     code = "market_paused"
 
 
@@ -226,9 +226,9 @@ class InsufficientCollateral(CrxError):
 
 class AmountAboveCollateral(InsufficientCollateral, BadRequest):
     """The gateway refused the amount with HTTP 422 and outcome ``insufficient_collateral``: a withdraw above the
-    collateral it can pay now, or a deposit above the wallet balance. ``details`` holds ``free`` and ``requested``,
-    or ``have`` and ``need``. A handler for ``InsufficientCollateral`` or ``BadRequest`` catches it. ``code`` stays
-    ``bad_request``."""
+    collateral it can pay now, or a deposit above the wallet balance. ``details`` holds what the gateway sends:
+    ``free`` and ``requested`` for a withdraw, ``have`` and ``need`` for a deposit. A handler for
+    ``InsufficientCollateral`` or ``BadRequest`` catches it. ``code`` stays ``bad_request``."""
     code = "bad_request"
 
 
@@ -466,12 +466,18 @@ _BY_GATEWAY_CODE: dict[str, type[CrxError]] = {
 # a code with its own class keeps it. ``code``, ``status``, ``details`` and the message do not change.
 _BY_OUTCOME: dict[str, type[CrxError]] = {
     "insufficient_collateral": InsufficientCollateral,
-    "market_paused": MarketPaused,
 }
 
 # The class of each (outcome class, code class) pair the gateway sends, other than CrxError itself.
 _BOTH: dict[tuple[type[CrxError], type[CrxError]], type[CrxError]] = {
     (InsufficientCollateral, BadRequest): AmountAboveCollateral,
+}
+
+
+# Codes that raised CrxError with the gateway's code. They take a class now and keep that code.
+_KEEPS_CODE: dict[str, type[CrxError]] = {
+    "pq_key_exists": PqKeyRefused,
+    "pq_key_revoked": PqKeyRefused,
 }
 
 
@@ -594,7 +600,7 @@ def from_gateway(status: int, body: Any, text: str = "", *, host: str = "", retr
     if cls is None and status >= 500:
         cls = ServerError
     code = cls.code if cls is not None else gw or f"http_{status}"
-    raised = _with_outcome(cls or CrxError, outcome)
+    raised = _with_outcome(cls or _KEEPS_CODE.get(gw or "", CrxError), outcome)
     e = raised(msg, code=code if code != raised.code else None, status=status, details=details, gateway_code=gw,
                outcome=outcome)
     if isinstance(e, RateLimited):
