@@ -55,7 +55,7 @@ CODES = [
     (409, {"code": "conflict", "outcome": "expired", "error": "rfq is cancelled"}, crx.CrxError, "conflict"),
     (503, {"code": "upstream", "outcome": "insufficient_collateral", "error": "down"}, crx.ServerError, "server_error"),
     (409, {"code": "pq_key_revoked", "outcome": "auth_failed", "error": "revoked"}, crx.PqKeyRefused, "pq_key_revoked"),
-    (409, {"code": "pq_key_exists", "outcome": "not_now", "error": "live key"}, crx.PqKeyRefused, "pq_key_exists"),
+    (409, {"code": "pq_key_exists", "outcome": "invalid_request", "error": "live key"}, crx.PqKeyRefused, "pq_key_exists"),
 ]
 
 
