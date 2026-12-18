@@ -365,6 +365,27 @@ def test_withdraw_in_progress_with_no_wait_sends_nothing_more(make_client, sessi
     assert chain.sent == [] and polls(session, "/balance") == 1
 
 
+# The gateway's 422 for a withdraw above the collateral it can pay now (Fuji, 12-18).
+ABOVE_FREE = {"error": "amount 95.671137 is above free collateral 0.000000", "code": "unprocessable_entity",
+              "outcome": "insufficient_collateral",
+              "message": "Amount exceeds settled collateral. A new deposit is withdrawable after settlement.",
+              "details": {"free": "0.000000", "requested": "95.671137", "currency": "USD"}}
+
+
+def test_a_withdraw_above_collateral_reaches_both_handlers_with_its_message(make_client, session, account):
+    Chain(session)
+    session.routes[("GET", "/balance")] = balance_body(account)
+    session.routes[("POST", "/withdraw")] = (422, ABOVE_FREE)
+    for handler in (crx.InsufficientCollateral, crx.BadRequest):
+        with pytest.raises(handler) as ei:
+            make_client().withdraw("95.671137", wait=0)
+    e = ei.value
+    assert (e.code, e.status, e.gateway_code, e.outcome) == (
+        "bad_request", 422, "unprocessable_entity", "insufficient_collateral")
+    assert str(e) == f"{ABOVE_FREE['message']} ({ABOVE_FREE['error']})"
+    assert e.details == {**ABOVE_FREE["details"], "error": ABOVE_FREE["error"]}
+
+
 def test_trades_pages(make_client, session):
     page1 = {"trades": [{"type": "trade.opened", "ts": 1, "data": {"trade_id": str(i)}} for i in range(1000)], "seq": 1000}
     page2 = {"trades": [{"type": "trade.settled", "ts": 2, "data": {"trade_id": "0"}}], "seq": 1001}

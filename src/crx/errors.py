@@ -24,6 +24,7 @@ class CrxError(Exception):
         status: The HTTP status, or None.
         gateway_code: The gateway's own code, or None.
         details: Extra fields. ``retry_after_secs`` and ``time_utc`` give the time to call again, when known.
+        outcome: The gateway's outcome word, such as ``insufficient_collateral``, or None.
     """
 
     code = "crx_error"
@@ -36,6 +37,7 @@ class CrxError(Exception):
         status: int | None = None,
         details: dict[str, Any] | None = None,
         gateway_code: str | None = None,
+        outcome: str | None = None,
     ) -> None:
         super().__init__(clean(message, 500))
         if code:
@@ -43,6 +45,12 @@ class CrxError(Exception):
         self.status = status
         self.details = details or {}
         self.gateway_code = gateway_code
+        self._outcome = outcome
+
+    @property
+    def outcome(self) -> str | None:
+        """The gateway's outcome word for the refusal, when it sent one."""
+        return self._outcome
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}(code={self.code!r}, status={self.status!r}, message={str(self)!r})"
@@ -109,7 +117,9 @@ class SeatNotReady(CrxError):
 
 
 class MarketPaused(CrxError):
-    """The pair is paused or this chain does not offer it. ``details['pair']`` names the pair."""
+    """The pair is paused or this chain does not offer it. ``details['pair']`` names the pair when the gateway sends
+    it. A withdraw or a close held while a pair is paused (HTTP 409, ``code`` ``conflict``) names the pair in the
+    message only."""
     code = "market_paused"
 
 
@@ -208,6 +218,14 @@ class OwnRoundOpen(CrxError):
 class InsufficientCollateral(CrxError):
     """Free collateral does not cover the call. Deposit more or lower the amount."""
     code = "insufficient_collateral"
+
+
+class AmountAboveCollateral(InsufficientCollateral, BadRequest):
+    """The gateway refused the amount with HTTP 422 and outcome ``insufficient_collateral``: a withdraw above the
+    collateral it can pay now, or a deposit above the wallet balance. ``details`` holds ``free`` and ``requested``,
+    or ``have`` and ``need``. A handler for ``InsufficientCollateral`` or ``BadRequest`` catches it. ``code`` stays
+    ``bad_request``."""
+    code = "bad_request"
 
 
 class RateLimited(CrxError):
@@ -393,6 +411,28 @@ _BY_GATEWAY_CODE: dict[str, type[CrxError]] = {
     "timeout": ServerError,
 }
 
+# The outcomes that name an SDK class. The outcome adds that class to a refusal whose code gives a general class;
+# a code with its own class keeps it. ``code``, ``status``, ``details`` and the message do not change.
+_BY_OUTCOME: dict[str, type[CrxError]] = {
+    "insufficient_collateral": InsufficientCollateral,
+    "market_paused": MarketPaused,
+}
+
+# The class of each (outcome class, code class) pair the gateway sends, other than CrxError itself.
+_BOTH: dict[tuple[type[CrxError], type[CrxError]], type[CrxError]] = {
+    (InsufficientCollateral, BadRequest): AmountAboveCollateral,
+}
+
+
+def _with_outcome(cls: type[CrxError], outcome: str | None) -> type[CrxError]:
+    """Return the class of a refusal: ``cls`` from its code, plus the class its ``outcome`` names."""
+    named = _BY_OUTCOME.get(outcome or "")
+    if named is None or issubclass(cls, named):
+        return cls
+    if cls is CrxError:
+        return named
+    return _BOTH.get((named, cls), cls)
+
 
 def gateway_code(body: Any) -> str:
     """Return the gateway's ``code``, else an ``error`` that is a known code."""
@@ -467,8 +507,11 @@ def from_gateway(status: int, body: Any, text: str = "", *, host: str = "", retr
         code = rpc.get("code")
         body = {"message": rpc.get("message"),
                 "details": {"rpc_code": code} if isinstance(code, int) and not isinstance(code, bool) else {}}
+    outcome = None
     if isinstance(body, dict):
         gw = gateway_code(body) or None
+        if isinstance(body.get("outcome"), str):
+            outcome = clean(body["outcome"], 64) or None
         said, why = (v if isinstance(v, str) and v.strip() else None for v in (body.get("message"), body.get("error")))
         if said and why and said.strip() != why.strip():
             msg = f"{clean(said)} ({clean(why)})"
@@ -490,19 +533,18 @@ def from_gateway(status: int, body: Any, text: str = "", *, host: str = "", retr
     secs = retry_after_secs(retry_after)
     if secs is not None:
         details.setdefault("retry_after_secs", secs)
-    kw = {"status": status, "details": details, "gateway_code": gw}
     cls = _BY_GATEWAY_CODE.get(gw or "")
     if cls is None and status == 410:
         cls = QuoteExpired
     if cls is None and status == 429:
         cls = RateLimited
-    if cls is not None:
-        e = cls(msg, **kw)
-        if isinstance(e, RateLimited):
-            e.retry_after = wait_secs(details)
-        return e
-    if status in (401, 403):
-        return AuthError(msg, **kw)
-    if status >= 500:
-        return ServerError(msg, **kw)
-    return CrxError(msg, code=gw or f"http_{status}", **kw)
+    if cls is None and status in (401, 403):
+        cls = AuthError
+    if cls is None and status >= 500:
+        cls = ServerError
+    code = cls.code if cls is not None else gw or f"http_{status}"
+    e = _with_outcome(cls or CrxError, outcome)(
+        msg, code=code, status=status, details=details, gateway_code=gw, outcome=outcome)
+    if isinstance(e, RateLimited):
+        e.retry_after = wait_secs(details)
+    return e

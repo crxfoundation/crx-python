@@ -3,6 +3,7 @@
 ## Unreleased
 
 - A long `/trades` read (`trades()`, `rfqs()`, `quote_live()`, `close_requests()`, `answer_close()` and the test request worker) sends its first 40 pages of 1000 back to back and each later page 0.25 s apart, under the default read limit. A 429 on a page waits its Retry-After (at least 1 s) and reads the same page again, at most 5 times a read and never past the call's `wait`; a Retry-After over 30 s raises `RateLimited` as before. No call, field, error code or argument default changes.
+- A withdraw or deposit refused with HTTP 422 and outcome `insufficient_collateral` raises `AmountAboveCollateral`, a subclass of both `InsufficientCollateral` and `BadRequest`; it was `BadRequest` only. A withdraw or close held with HTTP 409 `conflict` and outcome `market_paused` raises `MarketPaused`; it was `CrxError`. New `CrxError.outcome` gives the gateway's outcome word, or None. `code`, `status`, `details`, `gateway_code` and the message stay as before. No existing call, field, error code or argument default changes.
 
 ## 0.6.2 (7 Dec 2026)
 
