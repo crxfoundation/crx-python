@@ -1,10 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.6.3 (21 Dec 2026)
 
 - `Guardian` reads and posts to `https://discover.crxfx.com` by default. `safe.crxfx.com` is retired. The paths, the fields and the signed reason text are unchanged; the text names the new host on its `Domain` line. `portal_url=` and `CRX_SAFE_URL` still name another host: a client that sets one of them to `https://safe.crxfx.com` changes it to `https://discover.crxfx.com`.
 - An earlier version does the same with `portal_url="https://discover.crxfx.com"` or `CRX_SAFE_URL=https://discover.crxfx.com`. Without either, its `cancel()` still cancels on the chain and returns `reason_recorded` `False`; `history()` gives no `reason`; `reference` comes from Hermes when set, else the latest CRX print.
 - A long `/trades` read (`trades()`, `rfqs()`, `quote_live()`, `close_requests()`, `answer_close()` and the test request worker) sends its first 40 pages of 1000 back to back and each later page 0.25 s apart, under the default read limit. A 429 on a page waits its Retry-After (at least 1 s) and reads the same page again, at most 5 times a read and never past the call's `wait`; a Retry-After over 30 s raises `RateLimited` as before. No call, field, error code or argument default changes.
+- The install line names `@v0.6.3`. The default of `portal_url=` is the one argument default that changes. No existing call, field or error code changes.
 
 ## 0.6.2 (7 Dec 2026)
 
