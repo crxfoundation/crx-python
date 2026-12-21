@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Live cancel opens: the Live guardian role contract is `0x810e82301f0688091AFe588746062F16CD80C0ad`, role `VETO`. A wallet that holds the role can cancel manual prices; any other wallet gets `not_guardian` and nothing is sent.
+- The `LATE` line reads "the wait is over; the bot sends no cancel after it". It no longer says a cancel is impossible: until the price is finalized, a role holder can still cancel it.
 - No existing call, field, error code or argument default changes.
 
 ## 0.7.0 (11 Dec 2026)

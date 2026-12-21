@@ -210,8 +210,8 @@ class _Bot:
         if p.pair is None:
             return self._final(k, "report", "REPORT", f"{label}; no pair to compare; no action. {tail}", p)
         if p.ready:
-            return self._final(k, "late", "LATE", f"{label}; the wait is over; a cancel is no longer possible. {tail}",
-                               p)
+            return self._final(k, "late", "LATE",
+                               f"{label}; the wait is over; the bot sends no cancel after it. {tail}", p)
         src = self.sources.get(p.pair, self.sources.get(ANY_PAIR))
         if src is None:
             return self._final(k, "skip", "SKIP", f"{label}; no firm price is set for {p.pair}. {tail}", p)
