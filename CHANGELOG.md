@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Live cancel opens: the Live pin names the stop key module `0x810e82301f0688091AFe588746062F16CD80C0ad` (Zodiac Roles 2.1.1 on the Emergency Safe, role `VETO`). A wallet that holds the role cancels a manual price in its 2-hour wait; any other wallet gets `not_guardian` and nothing is sent. Release only once the module is on chain 1.
+- Live cancel opens: the Live guardian role contract is `0x810e82301f0688091AFe588746062F16CD80C0ad`, role `VETO`. A wallet that holds the role can cancel manual prices; any other wallet gets `not_guardian` and nothing is sent.
 - No existing call, field, error code or argument default changes.
 
 ## 0.7.0 (11 Dec 2026)

@@ -520,7 +520,7 @@ class Guardian:
         Raises:
             BadRequest: ``not_cancellable`` for a key the role does not cover; a reason outside 10 to 280
                 characters on one line. Nothing was sent.
-            NotGuardian: The wallet holds no guardian role in this mode, or Live takes no cancel yet.
+            NotGuardian: The wallet holds no guardian role in this mode, or the mode has no role contract.
             TxFailed: The price is no longer waiting, or the transaction failed.
             SendUnknown: The transaction was sent and has no receipt yet. Read ``proposals()`` before a new cancel.
             RefusedToSign: The ``account=`` signer did not sign the cancel, or signed another transaction or from
