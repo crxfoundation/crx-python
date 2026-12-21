@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Live cancel opens: the Live pin names the stop key module `0x810e82301f0688091AFe588746062F16CD80C0ad` (Zodiac Roles 2.1.1 on the Emergency Safe, role `VETO`). A wallet that holds the role cancels a manual price in its 2-hour wait; any other wallet gets `not_guardian` and nothing is sent. Release only once the module is on chain 1.
+- No existing call, field, error code or argument default changes.
+
 ## 0.7.0 (11 Dec 2026)
 
 - `crx.guard` and the `crx-guardian` command run a price guardian in one line: each pass compares every manual price in its wait with the firm's own price (a number, a URL or a function) and cancels a price whose gap passes the tolerance, with a reason that names both prices, the gap and the tolerance. Test venue by default; `live=True` or `--live` for Live; `dry_run` sends nothing.

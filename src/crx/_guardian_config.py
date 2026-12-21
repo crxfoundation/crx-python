@@ -30,7 +30,7 @@ CONFIG = {
         "core": "0x0d716cA9Fc2BFD8c66D2AF2fB38b56D08809A8cc",
         "lens": "0x6d2c103c0ED73703F4e69Ca87E46F93e141405E7",
         "printLens": "0x6d2c103c0ED73703F4e69Ca87E46F93e141405E7",
-        "roles": None,
+        "roles": "0x810e82301f0688091AFe588746062F16CD80C0ad",
         "roleKey": VETO,
         "startBlock": 26184353,
         "rpc": None,

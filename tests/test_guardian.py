@@ -398,7 +398,8 @@ def test_a_lagging_rpc_or_portal_leaves_the_cancel_in_force_and_the_reason_can_b
     assert (MXN["feedId"], E1) not in node.pending
 
 
-def test_a_wallet_with_no_guardian_role_is_refused_with_nothing_sent(make, node, session):
+def test_a_wallet_with_no_guardian_role_is_refused_with_nothing_sent(make, node, session, monkeypatch):
+    monkeypatch.setitem(gd.CONFIG, "live", {**gd.CONFIG["live"], "roles": None})  # a mode with no role contract
     with pytest.raises(crx.NotGuardian, match=r"^Live cancel is not open for this wallet\.$"):
         make(test=False).cancel(proposal(mode="live"), reason="3 % off Pyth spot")
     assert node.calls == []
@@ -465,7 +466,7 @@ def test_watch_yields_each_new_proposal_once(make, node):
 def test_only_a_bool_picks_the_mode_and_the_pins_name_each_chain():
     live, test = gd.CONFIG["live"], gd.CONFIG["test"]
     assert to_checksum_address(live["core"]) == crx.client.MAINNET_CORE
-    assert (live["chainId"], live["roles"], live["roleKey"]) == (1, None, VETO)
+    assert (live["chainId"], live["roles"], live["roleKey"]) == (1, "0x810e82301f0688091AFe588746062F16CD80C0ad", VETO)
     assert (test["chainId"], test["rpc"]) == (43113, "https://avalanche-fuji-c-chain-rpc.publicnode.com")
     for bad in (1, "true", None):
         with pytest.raises(crx.ConfigError, match=r"^test must be True or False\.$"):
