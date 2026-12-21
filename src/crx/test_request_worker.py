@@ -165,9 +165,9 @@ class TestRequestWorker:
             BadAnswer: The event history is longer than ``max_pages``.
         """
         c = self.client
-        cursor, seen, found = 0, set(), []
+        cursor, seen, found, pace = 0, set(), [], _maker.Pace(c)
         for _ in range(self.max_pages):
-            rows, cursor = _maker._page(c, cursor)
+            rows, cursor = _maker._page(c, cursor, pace)
             for event in rows:
                 if not isinstance(event, dict) or event.get("type") != "rfq.opened":
                     continue

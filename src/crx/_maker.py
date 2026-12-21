@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, Iterator
 
 from eth_utils import keccak
 
+from . import _collateral
 from . import _eip712 as e7
 from ._bind import QUOTE_WINDOW, utc
 from ._http import Gateway
@@ -27,6 +28,10 @@ if TYPE_CHECKING:
 log = logging.getLogger("crx")
 
 PAGE = 1000  # the gateway's cap on /trades rows per page
+TAPE_BURST = 40  # pages one tape read sends back to back; the gateway's default read burst is 60
+TAPE_GAP = 0.25  # seconds before each later page: 4 a second, under the default read rate of 5 a second
+TAPE_WAITS = 5  # rate-limit waits one tape read takes before it raises
+TAPE_WAIT_MAX = 30.0  # longest Retry-After, in seconds, a tape read waits
 U64_MAX = 2**64 - 1
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 MS = timedelta(milliseconds=1)
@@ -71,7 +76,7 @@ def _plain(d: Decimal) -> str:
     return s.rstrip("0").rstrip(".") if "." in s else s
 
 
-def rfq_of(d: dict, seq: Any = None, quotes: Any = ()) -> Rfq | None:
+def rfq_of(d: dict, seq: Any = None, quotes: Any = (), *, profile: bool = False) -> Rfq | None:
     """Build an ``Rfq`` from an ``rfq.opened`` event or an RFQ view, or None without an RFQ id."""
     rid = _word(d.get("rfq_id"))
     if rid is None:
@@ -79,7 +84,13 @@ def rfq_of(d: dict, seq: Any = None, quotes: Any = ()) -> Rfq | None:
     qe_max = _int(d.get("quote_expiry_max"))
     rows = tuple(q for q in quotes if isinstance(q, dict)) if isinstance(quotes, (list, tuple)) else ()
     cid = d.get("client_rfq_id")
+    terms = _collateral.context(d, profile)
+    if terms and d.get("kind", "open") != "open":
+        raise BadAnswer("Collateral requires an opening RFQ")
+    for row in rows:
+        _collateral.echo(row, terms)
     return Rfq(
+        collateral=terms.get("collateral"),
         rfq_id=rid, pair=_slash(d.get("pair")), side=_side_of(d.get("side")), notional=dec(d.get("notional")),
         expiry=ms_to_dt(_int(d.get("expiry"))),
         quote_expiry_max=ms_to_dt(qe_max * 1000) if qe_max is not None else None,
@@ -136,8 +147,35 @@ class Keepalive:
                 log.info("keepalive: GET /trades failed (%s)", getattr(e, "code", type(e).__name__))
 
 
-def _page(c: "Client", cursor: int) -> tuple[list, int]:
-    page = c._gw.request("GET", "/trades", query={"after": cursor, "limit": PAGE})
+class Pace:
+    """The pace of one read of the ``/trades`` tape. The first ``TAPE_BURST`` pages go back to back and each
+    later page waits ``TAPE_GAP`` s, so a long tape stays under the read limit. A 429 waits its Retry-After
+    (at least 1 s) and reads the same page again, at most ``TAPE_WAITS`` times a read; a wait longer than
+    ``TAPE_WAIT_MAX`` s, one that ends after ``until`` on the client clock, or one after ``stop`` is set, raises."""
+
+    def __init__(self, c: "Client", until: float | None = None, stop: Any = None):
+        self.c, self.until, self.stop, self.pages, self.waits = c, until, stop, 0, 0
+
+    def get(self, after: int) -> dict:
+        if self.pages >= TAPE_BURST:
+            self.c._sleep(TAPE_GAP)
+        self.pages += 1
+        while True:
+            try:
+                return self.c._gw.request("GET", "/trades", query={"after": after, "limit": PAGE})
+            except RateLimited as e:
+                pause = max(e.retry_after or 1.0, 1.0)
+                if (self.waits >= TAPE_WAITS or pause > TAPE_WAIT_MAX or
+                        (self.until is not None and self.c._clock() + pause > self.until) or
+                        (self.stop is not None and self.stop.is_set())):
+                    raise
+                self.waits += 1
+                log.info("GET /trades: rate limited; reading the page after %s again in %g s", after, pause)
+                self.c._sleep(pause)
+
+
+def _page(c: "Client", cursor: int, pace: Pace | None = None) -> tuple[list, int]:
+    page = (pace or Pace(c)).get(cursor)
     rows, seq = page.get("trades"), page.get("seq")
     if not isinstance(rows, list) or not isinstance(seq, int) or isinstance(seq, bool):
         raise BadAnswer("/trades sent a page this SDK cannot read")
@@ -146,23 +184,25 @@ def _page(c: "Client", cursor: int) -> tuple[list, int]:
     return rows, max(cursor, seq)
 
 
-def _page_with_restore(c: "Client", cursor: int, recover_restore: bool) -> tuple[list, int, bool]:
+def _page_with_restore(
+    c: "Client", cursor: int, recover_restore: bool, pace: Pace | None = None,
+) -> tuple[list, int, bool]:
     try:
-        rows, cursor = _page(c, cursor)
+        rows, cursor = _page(c, cursor, pace)
         return rows, cursor, False
     except CrxError as e:
         if not (recover_restore and cursor > 0 and e.status == 409 and e.code == "conflict" and
                 e.details.get("field") == "after"):
             raise
         log.info("rfqs: restored tape rejected cursor %s; reading again from 0", cursor)
-        rows, cursor = _page(c, 0)
+        rows, cursor = _page(c, 0, pace)
         return rows, cursor, True
 
 
-def _opened(rows: list) -> Iterator[Rfq]:
+def _opened(rows: list, profile: bool) -> Iterator[Rfq]:
     for row in rows:
         if isinstance(row, dict) and row.get("type") == "rfq.opened" and isinstance(row.get("data"), dict):
-            r = rfq_of(row["data"], row.get("seq"))
+            r = rfq_of(row["data"], row.get("seq"), profile=profile)
             if r is not None:
                 yield r
 
@@ -183,13 +223,14 @@ def stream(
     cursor = int(after or 0)
     end = None if wait is None else c._clock() + max(float(wait), 0.0)
     backlog: list[Rfq] = []
+    pace = Pace(c, end)
     while True:
-        rows, cursor, rewound = _page_with_restore(c, cursor, recover_restore)
+        rows, cursor, rewound = _page_with_restore(c, cursor, recover_restore, pace)
         if rewound:
             recover_restore = False
             backlog.clear()
         backlog = [r for r in backlog if _quotable(r, c.chain_key, c._clock() * 1000)]
-        backlog += [r for r in _opened(rows) if _quotable(r, c.chain_key, c._clock() * 1000)]
+        backlog += [r for r in _opened(rows, c._gw.collateral_tape) if _quotable(r, c.chain_key, c._clock() * 1000)]
         if len(rows) < PAGE:
             break
     rfqs = _follow(c, cursor, backlog, end, poll, stop, recover_restore)
@@ -225,13 +266,14 @@ def _follow(
         if (end is not None and c._clock() >= end) or (stop is not None and stop.is_set()):
             return
         c._sleep(poll)
+        pace = Pace(c, end, stop)
         try:
             while True:
-                rows, cursor, rewound = _page_with_restore(c, cursor, recover_restore)
+                rows, cursor, rewound = _page_with_restore(c, cursor, recover_restore, pace)
                 if rewound:
                     recover_restore = False
                     pending.clear()
-                pending += list(_opened(rows))
+                pending += list(_opened(rows, c._gw.collateral_tape))
                 if len(rows) < PAGE:
                     break
         except TRANSIENT as e:
@@ -242,8 +284,8 @@ def read(c: "Client", rfq_id: Any) -> Rfq:
     rid = _word(rfq_id)
     if rid is None:
         raise BadRequest("rfq_id is a 0x 32-byte hex word")
-    view = c._gw.request("GET", f"/rfqs/{rid}")
-    r = rfq_of(view, None, view.get("quotes") or ())
+    view = c._gw.request("GET", f"/rfqs/{rid}", collateral=c._gw.collateral_tape)
+    r = rfq_of(view, None, view.get("quotes") or (), profile=c._gw.collateral_tape)
     if r is None or r.rfq_id != rid:
         raise BadAnswer(f"/rfqs/{rid} answered for another RFQ")
     return r
@@ -359,6 +401,9 @@ def send(c: "Client", r: Any, rate: Any, client_quote_id: str | None,
     """Sign and post a binding quote on ``r``. Later quotes on the RFQ reuse its leg, so the leg fills once."""
     if not isinstance(r, Rfq):
         raise BadRequest("send_quote() takes an Rfq from rfqs() or rfq()")
+    if r.collateral is not None:
+        raise RefusedToSign("Collateral execution is unavailable")
+    _collateral.refuse_execution(r.raw)
     if r.test_request:
         from ._test_requests import validate
 
@@ -634,3 +679,34 @@ def live(c: "Client", price: Any, seconds: Any, out: Any) -> list[Trade]:
             if not drop_live(q):
                 say("not dropped", q.rfq_id[:10], "read positions()")
     return opened
+
+
+def preview(c: "Client", r: Rfq, rate: Any) -> dict:
+    """Build unsigned terms for the local simulator. No signature or network request."""
+    import sqlite3
+    from contextlib import closing
+
+    if not c._gw.collateral_tape or not r.collateral or r.collateral != r.raw.get("collateral"):
+        raise BadRequest("A collateral RFQ and the v1 profile are required")
+    now = c._clock()
+    seat = c.account or ""
+    terms = _collateral.context(r.raw, True)
+    end = _int(r.raw.get("quote_expiry_max"))
+    if (not _quotable(r, c.chain_key, now * 1000) or not end or not now < end <= now + QUOTE_WINDOW
+            or r.rfq_id != r.raw.get("rfq_id") or r.pair != _slash(r.raw.get("pair"))):
+        raise BadRequest("The collateral RFQ is unavailable")
+    half = maker_terms(seat, r, c.chain_key, _rate(rate), now * 1000, r.premium_bps or 0)
+    c._state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    identity = (seat, c.chain_key, terms["canonical_rfq_id"])
+    with closing(sqlite3.connect(c._state_dir / "collateral-v1.sqlite")) as db, db:
+        db.execute("CREATE TABLE IF NOT EXISTS legs (seat, chain, id, token, pair, expiry, anchor, "
+                   "PRIMARY KEY(seat, chain, id))")
+        db.execute("DELETE FROM legs WHERE expiry <= ?", (int(now),))
+        db.execute("INSERT OR IGNORE INTO legs VALUES (?, ?, ?, ?, ?, ?, ?)",
+                   (*identity, r.collateral, r.pair, end, e7.h0x(secrets.token_bytes(24))))
+        token, pair, expiry, anchor = db.execute(
+            "SELECT token, pair, expiry, anchor FROM legs WHERE seat=? AND chain=? AND id=?", identity).fetchone()
+        if (token, pair, expiry) != (r.collateral, r.pair, end):
+            raise BadAnswer("The maker leg terms changed")
+        lid = _collateral.leg(terms, c.chain_key, "maker", seat, pair, anchor, end)
+    return dict(half, **terms, leg_anchor=anchor, leg_id=lid, nonce=str(e7.maker_nonce(lid)), quote_expiry=end)

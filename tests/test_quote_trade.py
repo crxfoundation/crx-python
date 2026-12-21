@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
+import requests
 from eth_account import Account
 from eth_account.messages import encode_typed_data
 from eth_utils import keccak
@@ -443,3 +444,102 @@ def test_settles_reads_aware_times_and_refuses_naive_vague_or_missing_ones(make_
         with pytest.raises(crx.BadRequest, match=words) as ei:
             crx._settle.settlement(settles, m, SETTLES_NOW)
         assert ei.value.details == {"field": "settles"}, settles
+
+
+def test_collateral_profile_never_downgrades(make_client, venue, session, clock):
+    c = make_client(clock=clock)
+    def request(token):
+        return c.quote("USD/MXN", "buy", 25_000, settles=WEEK, collateral=token)
+    for token in (None, "", "USD", "buidl-avax", "BUIDL-AVAX ", 1):
+        with pytest.raises(crx.BadRequest):
+            request(token)
+    assert venue.rfq_body is None
+    with pytest.raises(crx.CrxError) as old:
+        request("BUIDL-AVAX")
+    assert old.value.status == 404 and venue.rfq_body is None
+    from crx import _collateral
+    terms = dict(collateral="BUIDL-AVAX", policy_version="1", canonical_rfq_id=RFQ)
+    anchor = "0x" + HEAD.hex()
+    ack = {"X-CRX-Collateral": "v1"}
+
+    def opened(req):
+        assert req["body"]["collateral"] == terms["collateral"]
+        assert req["headers"]["X-CRX-Collateral"] == "v1"
+        venue.draft = None
+        v = venue.open_rfq(req)
+        v.update(terms)
+        q = v["quote"]
+        q.update(terms)
+        t = q["trade_template"]
+        t.update(terms, leg_anchor=anchor)
+        own = _collateral.leg(terms, c.chain_key, "taker", c.account, "USDMXN", anchor, venue.qe)
+        t["typed_data"]["message"]["ownLegId"] = v["leg_id"] = own
+        return v
+
+    for fault in ("ack", "echo", "leg", "template", None):
+        def reply(req):
+            v = opened(req)
+            if fault == "echo":
+                v["quote"]["collateral"] = "BENJI-AVAX"
+            if fault == "leg":
+                v["leg_id"] = RFQ
+            if fault == "template":
+                v["quote"]["trade_template"]["policy_version"] = "2"
+            return 200, v, {} if fault == "ack" else ack
+        session.routes["POST", "/collateral/rfqs"] = reply
+        if fault:
+            with pytest.raises(crx.BadAnswer):
+                request(terms["collateral"])
+        else:
+            q = request(terms["collateral"])
+            assert q.collateral == terms["collateral"]
+            with pytest.raises(crx.RefusedToSign):
+                c.accept(q)
+            cancel = ("POST", f"/rfqs/{RFQ}/collateral-cancel")
+            session.routes[cancel] = 200, {}, ack
+            with pytest.raises(crx.BadAnswer):
+                c.reject(q)
+            session.routes[cancel] = 200, {"released": True}, ack
+            c.reject(q)
+            assert session.calls[-1]["headers"]["X-CRX-Collateral"] == "v1"
+    session.routes["POST", "/collateral/rfqs"] = lambda req: (200, {**venue.open_rfq(req), **terms}, ack)
+    pending = c.ask("USD/MXN", "buy", 25_000, settles=WEEK, collateral=terms["collateral"])
+    assert pending.collateral == terms["collateral"]
+    c.reject(pending)
+
+    def lost(req):
+        venue.open_rfq(req)
+        raise requests.Timeout()
+
+    session.routes["POST", "/collateral/rfqs"] = lost
+    with pytest.raises(crx.NetworkError) as error:
+        c.ask("USD/MXN", "buy", 25_000, settles=WEEK, collateral=terms["collateral"])
+    client_id = error.value.details["client_rfq_id"]
+    assert client_id == venue.rfq_body["client_rfq_id"]
+    resumed = make_client(clock=clock)
+    cancel = ("POST", "/collateral/cancel")
+    with pytest.raises(crx.BadRequest):
+        resumed.cancel_collateral("")
+    with pytest.raises(crx.ConfigError):
+        make_client(key=False).cancel_collateral(client_id)
+    assert cancel[1] not in session.paths()
+    with pytest.raises(crx.CrxError) as old:
+        resumed.cancel_collateral(client_id)
+    assert old.value.status == 404
+    for body, headers in (({"released": True, "rfq_id": RFQ}, {}),
+                          ({"released": True}, ack),
+                          ({"released": False, "rfq_id": RFQ}, ack),
+                          ({"released": True, "rfq_id": "invalid"}, ack)):
+        session.routes[cancel] = 200, body, headers
+        with pytest.raises(crx.BadAnswer):
+            resumed.cancel_collateral(client_id)
+    for rid, cid in ((RFQ, client_id), (None, "pending-2")):
+        session.routes[cancel] = 200, {"released": True, "rfq_id": rid}, ack
+        assert resumed.cancel_collateral(cid) == rid
+        call = session.calls[-1]
+        assert call["body"] == {"client_rfq_id": cid}
+        assert call["headers"]["X-CRX-Collateral"] == "v1"
+        assert call["headers"]["x-crx-address"] == c.account.lower()
+        assert call["headers"]["x-crx-sig"]
+    assert not accepts(session)
+    assert not any(call["path"] == "/rfqs" for call in session.calls)

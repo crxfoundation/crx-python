@@ -137,3 +137,17 @@ def test_n6_with_v1_leg_id_in_the_ask_is_refused_as_another_leg(tmp_path):
     with pytest.raises(crx.RefusedToSign, match="ownLegId is not this RFQ's leg"):
         b.check_trade({"typed_data": n6_typed_data()}, ask_of(V1))
     assert not b.state_path.exists() and session.calls == []
+
+
+def test_collateral_legs():
+    from crx import _collateral
+    terms = dict(collateral="BUIDL-AVAX", policy_version="1", canonical_rfq_id="0x" + "11" * 32)
+    anchor = "0x" + bytes(range(24)).hex()
+    for role, expected in (
+        ("maker", "c644967c31f7dda4136c2534f13c471d1c89c313218b53f1000000006b49d200"),
+        ("taker", "7ffd06062cc86646fd7e353bcb041fa54678d8c8e19ce345000000006b49d200"),
+    ):
+        for chain in ("fuji", "sandbox", "AVAX-FUJI"):
+            leg = _collateral.leg(terms, chain, role, "0x" + "22" * 20, "USD/BRL", anchor, 1800000000)
+            assert leg == "0x" + expected
+            assert e7.maker_nonce(leg) == int(expected[32:48], 16)

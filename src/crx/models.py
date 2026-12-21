@@ -98,6 +98,7 @@ class Quote:
     rfq: dict = field(repr=False, compare=False)
     expiry_ms: int = field(repr=False, default=0)
     closes_at: datetime | None = None
+    collateral: str | None = None
 
     @property
     def settles_at(self) -> datetime | None:
@@ -122,6 +123,7 @@ class Ask:
     raw: dict = field(repr=False, compare=False)
     rfq: dict = field(repr=False, compare=False)
     _client: Any = field(repr=False, compare=False)
+    collateral: str | None = None
 
     @property
     def settles_at(self) -> datetime | None:
@@ -481,6 +483,7 @@ class Rfq:
     seq: int | None
     quotes: tuple = field(repr=False, compare=False, default=())
     raw: dict = field(repr=False, compare=False, default_factory=dict)
+    collateral: str | None = None
 
     @property
     def settles_at(self) -> datetime | None:
@@ -544,6 +547,7 @@ class MakerQuote:
     raw: dict = field(repr=False, compare=False)
     leg: dict = field(repr=False, compare=False)
     rfq: Rfq = field(repr=False, compare=False)
+    collateral: str | None = None
 
     @property
     def settles_at(self) -> datetime | None:

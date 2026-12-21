@@ -410,3 +410,27 @@ def test_drop_quote_ends_the_leg_and_the_next_quote_takes_a_new_one(maker, gw, s
     with pytest.raises(crx.BadAnswer, match="does not name this leg"):
         maker.drop_quote(again)
     assert maker._legs == {RFQ: again.leg_id}
+
+
+def test_collateral_maker_requires_its_own_profile(make_client, session, clock):
+    row = frame(collateral="BENJI-AVAX", policy_version="1", canonical_rfq_id=RFQ)
+    page = {"trades": [{"type": "rfq.opened", "seq": 1, "data": row}], "seq": 1}
+    session.routes["GET", "/trades"] = 200, page, {"X-CRX-Collateral": "v1"}
+    for version in (None, "1"):
+        client = make_client(clock=clock, keepalive=None, collateral_version=version)
+        if version is None:
+            with pytest.raises(crx.BadAnswer):
+                list(client.rfqs(wait=0))
+            assert "X-CRX-Collateral" not in session.calls[-1]["headers"]
+        else:
+            rfq, = client.rfqs(wait=0)
+            assert rfq.collateral == "BENJI-AVAX"
+            first = client.preview_collateral_quote(rfq, "5.10")
+            other = make_client(clock=clock, keepalive=None, collateral_version="1")
+            again = other.preview_collateral_quote(rfq, "5.11")
+            assert first["leg_id"] == again["leg_id"] and first["rate"] != again["rate"]
+            assert len(first["leg_anchor"]) == 50 and "sig" not in first
+            assert session.calls[-1]["headers"]["X-CRX-Collateral"] == "v1"
+            with pytest.raises(crx.RefusedToSign):
+                client.send_quote(rfq, "5.10")
+    assert all(call["method"] == "GET" for call in session.calls)

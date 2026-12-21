@@ -168,6 +168,7 @@ class Gateway:
         self.pq: Any = None  # a _pq.PqSigner: adds x-crx-pq-sig to each signed call
         self.custody: str | None = None  # account read as a viewer, None for the signer's own seat
         self.chain_id: int | None = None  # the signed Chain line and x-crx-chain; None on chain 1
+        self.collateral_tape = False
         self._session = session
         self._timeout = timeout
         self.login = login
@@ -251,6 +252,8 @@ class Gateway:
         self, method: str, path: str, raw: bytes, query: dict | None, timeout: float | None, auth: dict,
     ) -> requests.Response:
         headers = {"accept": "application/json", **auth}
+        if path == "/trades" and self.collateral_tape:
+            headers["X-CRX-Collateral"] = "v1"
         if raw:
             headers["content-type"] = "application/json"
         # The gateway reads the SDK and its version here; a User-Agent the caller set on its session stays.
@@ -266,6 +269,9 @@ class Gateway:
         except requests.RequestException as e:
             failed = type(e).__name__
         else:
+            if ("X-CRX-Collateral" in headers and 200 <= r.status_code < 300
+                    and r.headers.get("X-CRX-Collateral") != "v1"):
+                raise BadAnswer("Missing collateral acknowledgement")
             if method == "GET" and path == "/trades" and r.status_code == 200:
                 self.tape_read = time.monotonic()
             return r
@@ -274,7 +280,7 @@ class Gateway:
 
     def raw_request(
         self, method: str, path: str, *, body: Any = None, query: dict | None = None, auth: bool = True,
-        timeout: float | None = None, resend: bool = True, within: float | None = None,
+        timeout: float | None = None, resend: bool = True, within: float | None = None, collateral: bool = False,
     ) -> requests.Response:
         """Send one call. A 401 on a session token mints a new token and resends once.
 
@@ -301,7 +307,7 @@ class Gateway:
 
         while True:
             try:
-                r = self._call(method, path, raw, query, auth, timeout, late if restarts else None)
+                r = self._call(method, path, raw, query, auth, timeout, late if restarts else None, collateral)
             except CrxError as e:
                 if not (resends and getattr(e, "login", False) and restart_pause(e) is not None):
                     if not restarts:
@@ -331,10 +337,11 @@ class Gateway:
 
     def _call(
         self, method: str, path: str, raw: bytes, query: dict | None, auth: bool, timeout: float | None,
-        late: Any = None,
+        late: Any = None, collateral: bool = False,
     ) -> requests.Response:
         """Send ``raw`` on the session token when one covers the call, else with new signed headers. After a
         refused token, no new token and no second send go once ``late()`` is true: the 401 goes back."""
+        profile = {"X-CRX-Collateral": "v1"} if collateral else {}
         if auth and self._uses_session(method, path):
             for i in range(2):
                 if i and late is not None and late():
@@ -342,32 +349,32 @@ class Gateway:
                 tok = self.token()
                 if tok is None:
                     break
-                r = self._send(method, path, raw, query, timeout, {SESSION_HEADER: tok})
+                r = self._send(method, path, raw, query, timeout, {SESSION_HEADER: tok, **profile})
                 if r.status_code != 401:
                     return r
                 self.drop_token(tok)
             else:
                 return r
         # The signed path carries no query string.
-        return self._send(method, path, raw, query, timeout, self.headers(method, path, raw) if auth else {})
+        return self._send(method, path, raw, query, timeout, {**self.headers(method, path, raw), **profile} if auth else {})
 
     def request(
         self, method: str, path: str, *, body: Any = None, query: dict | None = None, auth: bool = True,
         ok: tuple[int, ...] = (200,), timeout: float | None = None, resend: bool = True,
-        within: float | None = None,
+        within: float | None = None, collateral: bool = False,
     ) -> dict:
         """Send one call and parse the answer. Retry a GET once on a ``GET_RETRIED`` error. ``resend`` and
         ``within`` go to ``raw_request``."""
         try:
             return self.parse(self.raw_request(method, path, body=body, query=query, auth=auth, timeout=timeout,
-                                               resend=resend, within=within), ok)
+                                               resend=resend, within=within, collateral=collateral), ok)
         except GET_RETRIED as e:
             if method != "GET" or getattr(e, "login", False):
                 raise
             pause = random.uniform(GET_RETRY_PAUSE, 2 * GET_RETRY_PAUSE) if path == "/markets" else GET_RETRY_PAUSE
             log.info("GET %s: %s; sending it once more in %s s", clean(path, 100), e.code, pause)
         self.sleep(pause)
-        return self.parse(self.raw_request(method, path, body=body, query=query, auth=auth, timeout=timeout), ok)
+        return self.parse(self.raw_request(method, path, body=body, query=query, auth=auth, timeout=timeout, collateral=collateral), ok)
 
     @staticmethod
     def body_of(r: requests.Response) -> Any:

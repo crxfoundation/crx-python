@@ -27,7 +27,7 @@ from ._http import Gateway
 from ._keys import _read_key_file, load_account
 from . import _pq
 from . import _close
-from . import _maker
+from . import _maker, _collateral
 from . import _settle
 from .signer import LocalSigner, as_signer, recover, sign_login, sign_typed
 from .errors import (
@@ -190,9 +190,10 @@ def _pair(pair: str) -> tuple[str, str]:
     return f"{s[:3]}/{s[3:]}", s
 
 
-def _client_id(value: Any) -> bool:
-    """True for 1 to 128 characters, each printable ASCII (0x20 to 0x7E)."""
-    return isinstance(value, str) and 1 <= len(value) <= 128 and all(" " <= ch <= "~" for ch in value)
+def _check_client_id(value: Any) -> None:
+    if not isinstance(value, str) or not 1 <= len(value) <= 128 or not all(" " <= ch <= "~" for ch in value):
+        raise BadRequest("client_rfq_id must be 1 to 128 printable characters",
+                         details={"field": "client_rfq_id", "max": 128})
 
 
 def _side(side: str) -> str:
@@ -400,6 +401,7 @@ class Client:
         keepalive: float | None = _maker.KEEPALIVE_S,
         core: str | None = None,
         pq_key_file: str | os.PathLike | None = None,
+        collateral_version: str | None = None,
     ) -> None:
         self._account = None
         self._signer = None
@@ -420,6 +422,8 @@ class Client:
         if net is None:
             key = None
             raise ConfigError(f"unknown network {clean(network, 20)!r}; known: {', '.join(NETWORKS)}")
+        if collateral_version is not None and (collateral_version != "1" or name == "mainnet"):
+            raise ConfigError("Collateral v1 requires a development network")
         self.network = name
         self._net = net
         pin_core = net.get("core")
@@ -460,6 +464,7 @@ class Client:
         self._session = session or requests.Session()
         try:
             self._gw = Gateway(gw_url, None, self._session, timeout)
+            self._gw.collateral_tape = collateral_version == "1"
         except ConfigError:
             key = None
             raise
@@ -735,6 +740,9 @@ class Client:
         Key trades on ``trade_id``. ``trade.retracted`` can take back a ``trade.opened`` until ``trade.final``
         arrives, or a ``trade.opened`` carries ``final: true``.
 
+        A long tape reads its first 40 pages of 1000 back to back and each later page 0.25 s apart, under the
+        read limit. A rate-limited page waits its Retry-After and reads again, at most 5 times a call.
+
         Args:
             after: Return only events after this ``Event.seq``. Sequence numbers count per account and role.
             market: Keep every ``rfq.opened`` a maker seat receives. By default only the seat's own RFQs show.
@@ -743,12 +751,14 @@ class Client:
 
         Raises:
             CrxError: ``after`` is past the end of the tape (code ``conflict``).
+            RateLimited: The read limit outlasts the waits, or asks a wait over 30 s.
         """
         self._need_key()
         rows: list = []
+        pace = _maker.Pace(self)
         while True:
             try:
-                page = self._gw.request("GET", "/trades", query={"after": after, "limit": 1000})
+                page = pace.get(after)
             except CrxError as e:
                 if not (recover_restore and e.status == 409 and e.code == "conflict" and
                         e.details.get("field") == "after" and after > 0):
@@ -768,6 +778,10 @@ class Client:
                 raise BadAnswer("/trades did not advance its seq")
             after = seq
         rows = [r for r in rows if isinstance(r, dict)]
+        for event in rows:
+            data = event.get("data")
+            if isinstance(data, dict) and event.get("type") == "rfq.opened":
+                _collateral.context(data, self._gw.collateral_tape)
         if not market:
             def own_rfq(r: dict) -> bool:
                 d = r.get("data")
@@ -819,6 +833,7 @@ class Client:
         wait: float = 30.0,
         client_rfq_id: str | None = None,
         collateral_wait: float = SCREEN_WAIT,
+        collateral: str | object = _collateral.UNSET,
     ) -> Quote:
         """Open an RFQ and return the best firm quote, without accepting it.
 
@@ -832,7 +847,10 @@ class Client:
             expiry: Older form of ``settles``: a datetime, a timedelta from now, or unix ms. Pass one of the two.
             premium_bps: Upfront premium, -10000 to 10000 (default 0). Above 0 the taker pays.
             wait: Seconds to poll when the gateway answers before the quote window ends (default 30).
-            client_rfq_id: 1 to 128 printable ASCII characters.
+            client_rfq_id: 1 to 128 printable ASCII characters. Save this ID for ``cancel_collateral()``.
+                If a collateral open times out, ``NetworkError.details["client_rfq_id"]`` includes the ID
+                even when the SDK generated it.
+            collateral: Development token ID. Omit for cash.
             collateral_wait: Seconds to send again while a new deposit is not counted yet (default 600).
 
         Raises:
@@ -840,7 +858,7 @@ class Client:
             BadRequest: Invalid terms, or a settlement time that does not settle (``details['next_time']``).
         """
         rfq, r = self._open(pair, side, notional, settles, expiry, premium_bps, client_rfq_id, True,
-                            collateral_wait)
+                            collateral_wait, collateral)
         if not isinstance(r.get("quotes"), list):
             return self._winner(rfq, wait)
         q = self._pick(r, rfq["rfq_id"])  # the answer came after the window
@@ -860,26 +878,30 @@ class Client:
         premium_bps: int = 0,
         client_rfq_id: str | None = None,
         collateral_wait: float = SCREEN_WAIT,
+        collateral: str | object = _collateral.UNSET,
     ) -> Ask:
         """Open an RFQ and return at once, before any quote arrives.
 
         Takes the arguments of ``quote()``. ``Ask.quote()`` returns the winning quote.
         """
         rfq, r = self._open(pair, side, notional, settles, expiry, premium_bps, client_rfq_id, False,
-                            collateral_wait)
+                            collateral_wait, collateral)
         return Ask(rfq_id=rfq["rfq_id"], pair=rfq["pair"], side=rfq["side"], notional=Decimal(rfq["notional"]),
-                   expiry=ms_to_dt(rfq["expiry"]), raw=r, rfq=rfq, _client=self)
+                   expiry=ms_to_dt(rfq["expiry"]), raw=r, rfq=rfq, _client=self, collateral=rfq.get("collateral"))
 
     def _open(
         self, pair: str, side: str, notional: Any, settles: Any, expiry: datetime | timedelta | int | None,
         premium_bps: int, client_rfq_id: str | None, wait: bool, collateral_wait: Any = SCREEN_WAIT,
+        collateral: object = _collateral.UNSET,
     ) -> tuple[dict, dict]:
         """Check the terms, POST /rfqs, and return the RFQ's terms and the gateway's answer."""
         self._need_seat()
+        token = _collateral.choice(collateral)
+        if token and self.network == "mainnet":
+            raise BadRequest("Collateral v1 requires a development network")
         collateral_wait = _wait(collateral_wait)
-        if client_rfq_id is not None and not _client_id(client_rfq_id):
-            raise BadRequest("client_rfq_id must be 1 to 128 printable characters",
-                             details={"field": "client_rfq_id", "max": 128})
+        if client_rfq_id is not None:
+            _check_client_id(client_rfq_id)
         slash, compact = _pair(pair)
         side = _side(side)
         amount = _amount(notional, "notional")
@@ -913,6 +935,8 @@ class Client:
             "chain": self.chain_key, "pair": compact, "side": side, "notional": _plain(amount),
             "expiry": expiry_ms, "client_rfq_id": client_rfq_id or f"sdk-{uuid.uuid4().hex[:12]}",
         }
+        if token:
+            req["collateral"] = token
         if premium_bps:
             req["premium_bps"] = premium_bps
         if not wait:
@@ -924,10 +948,16 @@ class Client:
             if sent and settles is not None:
                 _settle.settlement(settles, m, now + timedelta(seconds=self._clock() - t0))
             sent.append(True)
-            return self._gw.request("POST", "/rfqs", body=req,
+            return self._gw.request("POST", "/collateral/rfqs" if token else "/rfqs", body=req,
+                                    collateral=bool(token),
                                     timeout=max(self._gw._timeout, OPEN_TIMEOUT) if wait else None)
 
-        r = self._screen_again(send, "taker", self._clock() + collateral_wait)
+        try:
+            r = self._screen_again(send, "taker", self._clock() + collateral_wait)
+        except (NetworkError, ServerError, BadAnswer) as error:
+            if token:
+                error.details["client_rfq_id"] = req["client_rfq_id"]
+            raise
         expiry_ms = req["expiry"]
         rfq_id, leg_id, qe_max = _word(r.get("rfq_id")), _word(r.get("leg_id")), r.get("quote_expiry_max")
         if rfq_id is None or leg_id is None or type(qe_max) is not int:
@@ -937,6 +967,10 @@ class Client:
         rfq = {"rfq_id": rfq_id, "leg_id": leg_id, "quote_expiry_max": qe_max, "pair": slash, "side": side,
                "notional": _plain(amount), "expiry": expiry_ms, "premium_bps": premium_bps,
                "max_premium_bps": m.max_premium_bps, "closes_at": closes_at}
+        terms = _collateral.context(r, bool(token))
+        if terms.get("collateral") != token:
+            raise BadAnswer("The RFQ did not echo the requested collateral")
+        rfq.update(terms)
         return rfq, r
 
     def _screen_again(self, send: Callable[[], Any], side: str, end: float) -> Any:
@@ -960,13 +994,16 @@ class Client:
 
     def _winner(self, rfq: dict, wait: float) -> Quote:
         """Return the winning quote on ``rfq``, polling for ``wait`` seconds at most."""
-        return self._quote_of(rfq, self._await_quote(rfq["rfq_id"], wait))
+        return self._quote_of(rfq, self._await_quote(rfq["rfq_id"], wait, rfq))
 
-    @staticmethod
-    def _quote_of(rfq: dict, q: dict) -> Quote:
+    def _quote_of(self, rfq: dict, q: dict) -> Quote:
         """Build a ``Quote`` from a quote row and the RFQ's own terms."""
+        _collateral.echo(q, rfq)
+        if "collateral" in rfq:
+            _collateral.check_template(rfq, q.get("trade_template"), self.chain_key, self.account or "")
         try:
             return Quote(
+                collateral=rfq.get("collateral"),
                 rfq_id=rfq["rfq_id"], quote_id=str(q["quote_id"]), pair=rfq["pair"], side=rfq["side"],
                 notional=Decimal(rfq["notional"]), rate=Decimal(str(q["rate"])), expiry=ms_to_dt(rfq["expiry"]),
                 expires_at=ms_to_dt(q.get("expires_at")), raw=q, rfq=rfq, expiry_ms=rfq["expiry"],
@@ -987,11 +1024,14 @@ class Client:
         live = [q for q in view.get("quotes") or [] if _live(q, now_ms)]
         return live[0] if live else None
 
-    def _await_quote(self, rfq_id: str, wait: float) -> dict:
+    def _await_quote(self, rfq_id: str, wait: float, rfq: dict | None = None) -> dict:
         """Poll GET /rfqs/{id} until the gateway names a pick, or return the best live quote when ``wait`` ends."""
         deadline = self._clock() + max(float(wait), 0.0)
         while True:
-            view = self._gw.request("GET", f"/rfqs/{rfq_id}")
+            view = self._gw.request("GET", f"/rfqs/{rfq_id}", collateral="collateral" in (rfq or {}))
+            _collateral.echo(view, rfq or {})
+            if rfq and "collateral" in rfq and view.get("rfq_id") != rfq_id:
+                raise BadAnswer("The collateral view names another RFQ")
             err = _ended(view, rfq_id)
             if err is not None:
                 raise err
@@ -1036,6 +1076,10 @@ class Client:
     def _accept(self, quote: Quote, wait: float, *, hold: bool) -> Trade:
         """Run ``accept()``. With ``hold`` False, an earlier accept with no answer does not stop an accept on
         another RFQ: the test request worker takes each test request on its own."""
+        if quote.collateral is not None:
+            _collateral.check_template(quote.rfq, quote.raw.get("trade_template"), self.chain_key, self.account or "")
+            raise RefusedToSign("Collateral execution is unavailable")
+        _collateral.refuse_execution(quote.rfq, quote.raw)
         with self._trade_mx:
             if quote.rfq_id in self._rejected:
                 raise QuoteRejected(f"rfq {quote.rfq_id} was rejected on this client; nothing signed. Request a "
@@ -1065,24 +1109,53 @@ class Client:
                        provisional=t.provisional, tx=t.tx)
             return t
 
-    def reject(self, quote: Quote) -> None:
-        """Reject a quote's RFQ on this client. Nothing is sent to the gateway.
+    def cancel_collateral(self, client_rfq_id: str) -> str | None:
+        """Cancel an opening collateral request as the original seat after a lost reply.
+
+        Return the RFQ ID if the request arrived first. Otherwise the gateway blocks a
+        later open with this client ID and returns ``None``.
+        """
+        self._need_seat()
+        if self.network == "mainnet":
+            raise BadRequest("Collateral v1 requires a development network")
+        _check_client_id(client_rfq_id)
+        result = self._gw.request("POST", "/collateral/cancel", body={"client_rfq_id": client_rfq_id},
+                                  collateral=True)
+        if result.get("released") is not True or "rfq_id" not in result:
+            raise BadAnswer("Collateral cancellation was not confirmed")
+        if result["rfq_id"] is None:
+            return None
+        rfq_id = _word(result["rfq_id"])
+        if rfq_id is None:
+            raise BadAnswer("Invalid collateral cancellation RFQ ID")
+        return rfq_id
+
+    def reject(self, quote: Quote | Ask) -> None:
+        """Reject a cash RFQ locally or cancel a collateral RFQ at the gateway.
 
         A later ``accept()`` of any quote on the RFQ raises ``QuoteRejected``. The quote lapses at ``expires_at``.
 
         Raises:
             BadRequest: This client already signed an accept on the RFQ.
         """
-        if not isinstance(quote, Quote):
+        if not isinstance(quote, Quote) and not (isinstance(quote, Ask) and quote.collateral is not None):
             raise BadRequest("reject() takes the Quote that quote() returned")
         with self._trade_mx:
             if quote.rfq_id in self._accepts:
                 raise BadRequest(f"rfq {quote.rfq_id} has an accept signed on this client; the accept stands. "
                                  "Read it with accept()", details={"rfq_id": quote.rfq_id})
+            if quote.collateral is not None:
+                if self.network == "mainnet" or quote.collateral != quote.rfq.get("collateral"):
+                    raise BadRequest("Invalid collateral request")
+                _collateral.echo(quote.raw, quote.rfq)
+                self._need_seat()
+                result = self._gw.request("POST", f"/rfqs/{quote.rfq_id}/collateral-cancel", body={}, collateral=True)
+                if result.get("released") is not True:
+                    raise BadAnswer("Collateral cancellation was not confirmed")
             self._rejected[quote.rfq_id] = None
             for rid in list(self._rejected)[: max(len(self._rejected) - REJECTED_KEPT, 0)]:
                 del self._rejected[rid]
-        log.info("rfq %s rejected on this client; nothing sent", quote.rfq_id)
+        log.info("rfq %s rejected", quote.rfq_id)
 
     def close_trade(self, trade_id: str, *, to: str | None = None, limit: Any = None,
                     wait: float | None = None) -> Close:
@@ -1126,6 +1199,8 @@ class Client:
         Answer one with ``answer_close()`` before ``Rfq.closes_at``. A gateway that does not offer closes with
         the counterparty sends no request.
 
+        A rate-limited read waits its Retry-After and reads again, at most 5 times a read and never past ``wait``.
+
         Args:
             after: Start after this ``Rfq.seq``. Defaults to the start of the tape.
             wait: Seconds until the stream ends. Defaults to no end.
@@ -1142,6 +1217,8 @@ class Client:
         The gateway picks an answer inside the price band ahead of other quotes, up to a set price difference,
         and the trade ends for both seats. The SDK checks the close against the trade and the rate, then signs
         it. A gateway that does not offer closes with the counterparty sends no request.
+
+        A rate-limited read waits its Retry-After and reads again, at most 5 times a read and never past ``wait``.
 
         Args:
             rate: The close rate for the trade's pair, up to 6 decimals.
@@ -1762,6 +1839,8 @@ class Client:
         The gateway sends RFQs only to a maker seat with collateral. Each RFQ comes once, from another
         seat, inside its quote window. The first maker call starts the keepalive (see ``Client``).
 
+        A rate-limited read waits its Retry-After and reads again, at most 5 times a read and never past ``wait``.
+
         Args:
             after: Start after this ``Rfq.seq``. Defaults to the start of the tape.
             wait: Seconds until the stream ends. Defaults to no end.
@@ -1785,6 +1864,11 @@ class Client:
         """
         self._need_seat()
         return _maker.read(self, rfq_id)
+
+    def preview_collateral_quote(self, rfq: Rfq, rate: Any) -> dict:
+        """Return unsigned maker terms for a development simulation."""
+        self._need_seat()
+        return _maker.preview(self, rfq, rate)
 
     def send_quote(
         self, rfq: Rfq, rate: Any, *, premium_bps: int = 0, expiry: datetime | timedelta | int | None = None,
@@ -1864,7 +1948,8 @@ class Client:
 
         Each round reads new RFQs for 2 s, posts one binding quote per priced RFQ, then reads each live
         quote once. It drops a quote that has no accept 10 s after its RFQ closes. At the end, on Ctrl-C
-        or on an error, it drops every live quote.
+        or on an error, it drops every live quote. A rate-limited read waits its Retry-After, never past
+        the round's 2 s.
 
         Args:
             price: Takes an ``Rfq`` and returns a rate with at most 6 decimals, or None to skip the RFQ.
