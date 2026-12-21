@@ -45,7 +45,7 @@ MARK_SLOT_A = (1 << 64) - 3  # the two steward mark slots
 MARK_SLOT_B = (1 << 64) - 4
 DELAY_S = 2 * 3600  # the wait from a proposal to its ready time
 MARK_OPEN_S = 24 * 3600  # a steward mark stays open this long after its ready time
-DEFAULT_PORTAL = "https://safe.crxfx.com"
+DEFAULT_PORTAL = "https://discover.crxfx.com"
 DEFAULT_STATE_DIR = "~/.crx-quickstart"  # the Client's folder: one record of sent transactions per wallet
 REASON_MIN, REASON_MAX = 10, 280
 REASON_PAUSES_S = (5.0, 15.0)  # pauses between the 3 posts of one reason
@@ -353,7 +353,7 @@ class Guardian:
             venue's addresses are pinned in this SDK; its RPC is a public node of the test network unless
             ``rpc_url`` names another.
         rpc_url: The chain RPC. Live: required, or ``CRX_RPC``. The RPC must serve the mode's chain.
-        portal_url: The guardian portal, default ``https://safe.crxfx.com``, or ``CRX_SAFE_URL``.
+        portal_url: The host of the guardian API, default ``https://discover.crxfx.com``, or ``CRX_SAFE_URL``.
         hermes_url: A Pyth Hermes endpoint for Pyth spot, or ``CRX_HERMES_URL``. Without it, the reference price
             comes from the portal, else from the latest CRX print on the chain.
         state_dir: The folder of the local record of sent transactions, or ``CRX_STATE_DIR``.

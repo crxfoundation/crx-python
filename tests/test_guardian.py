@@ -7,6 +7,7 @@ import hashlib
 from decimal import Decimal
 
 import pytest
+import requests
 from eth_abi import decode, encode
 from eth_account import Account
 from eth_account.messages import encode_defunct
@@ -339,7 +340,7 @@ Tx: 0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1
 Feed: 0xd2db4dbf1aea74e0f666b0e8f73b9580d407f5e5cf931940b06dc633d7a95906
 Expiry: 1795287600
 Reason: 300 bp above the reference
-Domain: safe.dev.crxfx.com
+Domain: discover.dev.crxfx.com
 Issued at: 2026-11-21T06:00:00.000Z"""
 
 
@@ -355,10 +356,10 @@ def test_the_posted_reason_is_the_v2_spec_text_signed_by_the_guardian_key(cancel
                     "reason": "3 % off Pyth spot", "signer": key.address.lower(), "sig": body["sig"],
                     "issuedAt": "2026-11-20T18:40:00.000Z", "domain": "safe.test"}
     assert gd.reason_message_v2("test", "0x" + "a1" * 32, BRL["feedId"].upper().replace("0X", "0x"), 1795287600,
-                                "300 bp above the reference", "safe.dev.crxfx.com",
+                                "300 bp above the reference", "discover.dev.crxfx.com",
                                 "2026-11-21T06:00:00.000Z") == V2_EXAMPLE
     trade = gd.reason_message_v2("live", "0x" + "a1" * 32, TERMS, gd.TRADE_PRICE_TAG | 1795287600, "the trade is off",
-                                 "safe.crxfx.com", "2026-11-21T06:00:00Z").split("\n")
+                                 "discover.crxfx.com", "2026-11-21T06:00:00Z").split("\n")
     assert trade[2:4] == ["Trade: 0x7e7e...7e7e", "Ends: 2026-11-21 14:00 ET"]
     final = gd.reason_message_v2("test", "0x" + "a1" * 32, MXN["pairId"], gd.FINAL_FIX_MARK, "the final is off",
                                  "safe.test", "2026-11-21T06:00:00Z").split("\n")
@@ -396,6 +397,38 @@ def test_a_lagging_rpc_or_portal_leaves_the_cancel_in_force_and_the_reason_can_b
     c2 = g.cancel(proposal(feed=MXN["feedId"]), reason="3 % off Pyth spot")
     assert (c2.reason_recorded, c2.reason_error, session.posts) == (False, "no_receipt", [])
     assert (MXN["feedId"], E1) not in node.pending
+
+
+@pytest.mark.parametrize("gone, error, tries", [("answers 404", "not_found", 1), ("does not resolve", "network", 3)])
+def test_a_retired_portal_leaves_the_cancel_in_force_with_no_reason_on_record(make, node, session, key, gone, error,
+                                                                              tries):
+    node.members.add(key.address.lower())
+    node.propose(BRL["feedId"], E1, 6_160_000, NOW + 3600, block=100)
+    posts, answer = [], session.post
+
+    def post(url, **kw):
+        if url.startswith(PORTAL):
+            posts.append(url)
+            if gone == "does not resolve":
+                raise requests.ConnectionError("Failed to resolve")
+        return answer(url, **kw)
+
+    session.post = post
+    c = make().cancel(proposal(), reason="3 % off Pyth spot")
+
+    assert len(node.sent) == 1 and (BRL["feedId"], E1) not in node.pending
+    assert (c.reason_recorded, c.reason_error, len(posts)) == (False, error, tries)
+
+
+def test_the_guardian_api_is_on_discover_unless_the_client_names_another_host(node, session, tmp_path, monkeypatch):
+    def host(**kw):
+        g = crx.Guardian(test=True, session=session, state_dir=tmp_path / "state", **kw)
+        return g._portal, g._domain
+
+    assert host() == ("https://discover.crxfx.com", "discover.crxfx.com")
+    monkeypatch.setenv("CRX_SAFE_URL", "https://env.test/")
+    assert host() == ("https://env.test", "env.test")
+    assert host(portal_url="https://arg.test") == ("https://arg.test", "arg.test")
 
 
 def test_a_wallet_with_no_guardian_role_is_refused_with_nothing_sent(make, node, session):
