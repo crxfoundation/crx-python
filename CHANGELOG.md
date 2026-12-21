@@ -4,7 +4,9 @@
 
 - Live cancel opens: the Live guardian role contract is `0x810e82301f0688091AFe588746062F16CD80C0ad`, role `VETO`. A wallet that holds the role can cancel manual prices; any other wallet gets `not_guardian` and nothing is sent.
 - The `LATE` line reads "the wait is over; the bot sends no cancel after it". It no longer says a cancel is impossible: until the price is finalized, a role holder can still cancel it.
-- No existing call, field, error code or argument default changes.
+- `Guardian` reads and posts to `https://discover.crxfx.com` by default. `safe.crxfx.com` is retired. The paths, the fields and the signed reason text are unchanged; the text names the new host on its `Domain` line. `portal_url=` and `CRX_SAFE_URL` still name another host: a client that sets one of them to `https://safe.crxfx.com` changes it to `https://discover.crxfx.com`.
+- An earlier version does the same with `portal_url="https://discover.crxfx.com"` or `CRX_SAFE_URL=https://discover.crxfx.com`. Without either, its `cancel()` still cancels on the chain and returns `reason_recorded` `False`; `history()` gives no `reason`; `reference` comes from Hermes when set, else the latest CRX print.
+- The default of `portal_url=` is the one argument default that changes. No existing call, field or error code changes.
 
 ## 0.7.0 (11 Dec 2026)
 
