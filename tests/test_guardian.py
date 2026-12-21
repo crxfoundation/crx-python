@@ -193,7 +193,7 @@ class Revert(Exception):
 
 class Session:
     """Route RPC posts to the node, and portal or Hermes calls to ``routes[(METHOD, path)]``. A route is a
-    ``(status, body)`` or a list of them, served in order; the last one repeats."""
+    ``(status, body)`` or a list of them, served in order; the last one repeats. An exception is raised."""
 
     def __init__(self, node):
         self.node = node
@@ -213,6 +213,8 @@ class Session:
         spec = self.routes.get(("POST", path), (404, {"code": "not_found"}))
         if isinstance(spec, list):
             spec = spec.pop(0) if len(spec) > 1 else spec[0]
+        if isinstance(spec, Exception):
+            raise spec
         return Resp(*spec)
 
     def get(self, url, params=None, timeout=None, allow_redirects=True):
@@ -397,27 +399,15 @@ def test_a_lagging_rpc_or_portal_leaves_the_cancel_in_force_and_the_reason_can_b
     c2 = g.cancel(proposal(feed=MXN["feedId"]), reason="3 % off Pyth spot")
     assert (c2.reason_recorded, c2.reason_error, session.posts) == (False, "no_receipt", [])
     assert (MXN["feedId"], E1) not in node.pending
-
-
-@pytest.mark.parametrize("gone, error, tries", [("answers 404", "not_found", 1), ("does not resolve", "network", 3)])
-def test_a_retired_portal_leaves_the_cancel_in_force_with_no_reason_on_record(make, node, session, key, gone, error,
-                                                                              tries):
-    node.members.add(key.address.lower())
-    node.propose(BRL["feedId"], E1, 6_160_000, NOW + 3600, block=100)
-    posts, answer = [], session.post
-
-    def post(url, **kw):
-        if url.startswith(PORTAL):
-            posts.append(url)
-            if gone == "does not resolve":
-                raise requests.ConnectionError("Failed to resolve")
-        return answer(url, **kw)
-
-    session.post = post
-    c = make().cancel(proposal(), reason="3 % off Pyth spot")
-
-    assert len(node.sent) == 1 and (BRL["feedId"], E1) not in node.pending
-    assert (c.reason_recorded, c.reason_error, len(posts)) == (False, error, tries)
+    node.blind_reads = set()
+    for block, answer, error, tries in [(300, (404, {"code": "not_found"}), "not_found", 1),  # a retired host
+                                        (400, requests.ConnectionError("Failed to resolve"), "network", 3)]:
+        node.propose(BRL["feedId"], E1, 6_160_000, NOW + 3600, block=block)
+        session.routes[route] = answer
+        session.posts.clear()
+        c3 = g.cancel(proposal(), reason="3 % off Pyth spot")
+        assert (c3.reason_recorded, c3.reason_error, len(session.posts)) == (False, error, tries)
+        assert (BRL["feedId"], E1) not in node.pending
 
 
 def test_the_guardian_api_is_on_discover_unless_the_client_names_another_host(node, session, tmp_path, monkeypatch):
