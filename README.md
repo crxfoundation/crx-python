@@ -328,7 +328,19 @@ Live: drop `test=True` and pass `rpc_url=` or set `CRX_RPC`. Live reads work now
 - The Test venue is the default. Live needs `live=True` (`--live`) and an RPC.
 - The firm price is a number with `pair=`, a mapping of pair to price, an https URL, or a function that takes the pair and returns a number or `None`. In a URL, `{pair}` becomes the pair, such as `USD/BRL`. The URL answers a plain number, a JSON number, or JSON with `price` or the pair as a key.
 - Gap = |CRX price - firm price| / firm price x 10,000. Above `tolerance_bp`: cancel. At or below: keep. Each pass compares a kept price again while its wait lasts.
-- One log line per decision, in New York time: `CANCEL`, `KEEP`, `DRY-RUN`, `NO-PRICE`, `FAILED`, `REPORT`, `SKIP` (no firm price set for the pair) or `LATE` (the wait is over). A line names the pair, the kind, the CRX price, the firm price, the gap, the tolerance and the transactions. A URL shows as its host only.
+- One log line per event, in New York time:
+  - `START`: the wallet, the venue, the tolerance, the firm price sources and the pass interval.
+  - `CANCEL`: the gap passes the tolerance. The line names the cancel transaction and whether the reason was recorded.
+  - `KEEP`: the gap is within the tolerance. One line per price.
+  - `DRY-RUN`: the gap passes the tolerance; nothing is sent.
+  - `NO-PRICE`: no firm price: the function returned `None`, no number above 0 or raised an error, or the URL did not answer or sent no number above 0. The next pass tries again.
+  - `FAILED`: the cancel did not go through, for example no ETH for the network fee; the next pass tries again while the wait lasts.
+  - `REPORT`: no action. The wallet holds no guardian role, the role does not cover this cancel, the kind is outside the guardian role, or the price has no pair to compare.
+  - `SKIP`: no firm price is set for the pair.
+  - `LATE`: the 2-hour wait is over; the bot sends no cancel.
+  - `ERROR`: the read of the waiting prices failed; the next pass tries again.
+
+  A decision line names the pair, the kind, the CRX price, the firm price, the gap, the tolerance and the transactions. A URL shows as its host only.
 - No firm price, or a failed cancel: the next pass tries again while the wait lasts.
 - The bot uses the one power of the guardian role: the cancel of a manual price in its wait. A price the role does not cover (a trade price, a trade hold, a wallet with no role) gets a `REPORT` line and no action.
 - `once=True` (`--once`) runs one pass and returns the decisions, for a scheduled job. `every=` (`--every`) sets the seconds between passes, 15 by default.
