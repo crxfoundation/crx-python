@@ -114,6 +114,10 @@ class Desk:
         except OSError:
             here = "this folder is not writable"
         message = {"account": limits["account"], "key": "*", "nonce": int(self.now() * 1000)}
+        try:  # CRX's clock, since this machine's can be wrong
+            message["nonce"] = int(self._post("/stop-text", {"account": message["account"], "key": "*"})["message"]["nonce"])
+        except (CrxError, KeyError, TypeError, ValueError):
+            pass
         try:
             out = self._post("/stop", {"message": message, "signature": self._sign_agent("AgentStop", message)})
         except CrxError as e:
@@ -203,7 +207,7 @@ class Desk:
             for line in whole.splitlines():
                 row = json.loads(line)
                 seen = seen or row["id"] == item
-                if now < row["at"] + DAY:
+                if now < row["at"] + DAY + (WITHDRAW_S if limits["kind"] == "withdraw" else 0):
                     day += row["size"]
             if seen:
                 return
