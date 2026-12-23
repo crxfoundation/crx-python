@@ -44,6 +44,7 @@ QUOTE_S = 900  # a trade's longest quote end: the contract's 600 s window and fi
 WITHDRAW_S = 7_500  # a withdrawal's longest deadline: the service's two hours and five minutes of clock difference
 NAMESPACES = {"crx-agent-auth v1": "crx-agent", "crx-kyb-auth v1": "crx-kyb"}
 CASH = ("USD", "USDC")
+RATE_BAND = 5  # a trade's rate is at most a fifth away from the rate the owner set for the pair
 _AGENT_TYPES = {
     "AgentMandate": [("summary", "string"), ("account", "address"), ("key", "string"), ("kind", "string"),
                      ("targets", "string"), ("perActUsdE6", "uint256"), ("perDayUsdE6", "uint256"),
@@ -52,13 +53,24 @@ _AGENT_TYPES = {
 }
 
 
-def usd_e6(pair: str, notional_e6: int, rate_e6: int) -> int:
-    """Return the trade's size in USD x 10**6, by the rule of the CRX agent service."""
+def dollar_quoted(pair: str) -> bool:
+    base, _, quote = pair.partition("/")
+    return base not in CASH and quote in CASH
+
+
+def usd_e6(pair: str, notional_e6: int, rate_e6: int, rates: dict) -> int:
+    """Return the trade's size in USD x 10**6. On a pair quoted in dollars the rate sets the size and the agent supplies
+    the rate, so the size counts at the higher of that rate and the one the owner set for the pair."""
     base, quote = pair.split("/")
     if base in CASH:
         return notional_e6
     if quote in CASH:
-        return -(-notional_e6 * rate_e6 // 10**6)
+        own = e7.scaled6(rates[pair]) if pair in rates else 0
+        if not own:
+            raise RefusedToSign(f"refused to sign: the owner set no rate for {pair}; the owner runs crx-agent-signer approve")
+        if abs(rate_e6 - own) * RATE_BAND > own:
+            raise RefusedToSign(f"refused to sign: the rate is over 20 % away from the owner's rate for {pair}; the owner runs crx-agent-signer approve")
+        return -(-notional_e6 * max(rate_e6, own) // 10**6)
     raise RefusedToSign("refused to sign: limits count US dollars and this pair has no dollar side")
 
 
@@ -72,12 +84,13 @@ def limits_summary(m: dict) -> str:
     return f"Agent withdraws to this account's own wallet. {caps} No trade. {end}"
 
 
-def agent_typed(primary: str, message: dict) -> dict:
+def agent_typed(primary: str, message: dict, chain_id: int) -> dict:
     """Return the typed data of a mandate or a stop. The types and the domain are this module's own."""
     return {
-        "types": {"EIP712Domain": [{"name": "name", "type": "string"}, {"name": "version", "type": "string"}],
+        "types": {"EIP712Domain": [{"name": "name", "type": "string"}, {"name": "version", "type": "string"},
+                                   {"name": "chainId", "type": "uint256"}],
                   primary: [{"name": n, "type": t} for n, t in _AGENT_TYPES[primary]]},
-        "primaryType": primary, "domain": {"name": "CRX Agent", "version": "1"}, "message": message,
+        "primaryType": primary, "domain": {"name": "CRX Agent", "version": "1", "chainId": chain_id}, "message": message,
     }
 
 
@@ -99,6 +112,9 @@ class Desk:
     def approve(self, limits: dict) -> dict:
         """Connect the account, sign ``limits`` for the agent's key, then keep them here."""
         account = self.signer.address.lower()
+        missing = [p for p in limits["pairs"] if dollar_quoted(p) and p not in limits.get("rates", {})]
+        if missing:
+            raise ConfigError(f"set today's rate for {', '.join(missing)}, such as --rate {missing[0]}=1.17: the size counts at that rate or above")
         self._put_limits({**limits, "account": account})
         self.connect()
         terms = {"kind": limits["kind"], "pairs": limits["pairs"], "days": limits["days"],
@@ -138,7 +154,7 @@ class Desk:
     def _sign_agent(self, primary: str, message: dict) -> str:
         from eth_account.messages import _hash_eip191_message, encode_typed_data
 
-        td = agent_typed(primary, message)
+        td = agent_typed(primary, message, self.limits()["chain_id"])
         return sign_typed(self.signer, td, _hash_eip191_message(encode_typed_data(full_message=td)), message["account"])
 
     def init(self, limits: dict) -> dict:
@@ -157,7 +173,8 @@ class Desk:
         if self.pq is not None:
             from ._pq import CTX_SIGN_IN, eip191_digest
             body["pq"] = self.pq.header(eip191_digest(text), CTX_SIGN_IN)
-        return self._post("/connect", body)
+        out = self._post("/connect", body)
+        return {k: out.get(k) for k in ("account", "connectedUntil")}
 
     def sign(self, typed_data: Any) -> dict:
         """Return the account's signature of a trade or a withdrawal inside the limits, else raise RefusedToSign."""
@@ -171,13 +188,13 @@ class Desk:
             if e7.typed_mismatch(typed_data, own) is not None:
                 raise RefusedToSign("refused to sign: the typed data is not a CRX trade or withdrawal on this account's chain")
             digest = e7.typed_digest(own)
-        except (KeyError, TypeError, ValueError, AttributeError):
+        except (KeyError, TypeError, ValueError, AttributeError, ArithmeticError):
             raise RefusedToSign("refused to sign: the typed data is not a CRX trade or withdrawal") from None
         if kind != limits["kind"]:
             raise RefusedToSign(f"refused to sign: the limits do not allow a {kind}")
         if self._post("/live", {"account": limits["account"], "key": limits["key"], "nonce": limits.get("nonce")}).get("live") is not True:
             raise RefusedToSign("refused to sign: these limits are not the live ones at CRX; the owner runs crx-agent-signer approve")
-        self._count(limits, digest.hex(), size)
+        self._count(limits, digest.hex(), size, int(message["ownNonce"]) if kind == "trade" else None)
         return {"signature": sign_typed(self.signer, own, digest, limits["account"])}
 
     def _read(self, primary: str, m: dict, limits: dict) -> tuple[str, int]:
@@ -198,11 +215,13 @@ class Desk:
             raise RefusedToSign("refused to sign: the trade carries a premium")
         if e7.leg_id_tail(m["ownLegId"]) > min(self.now() + QUOTE_S, limits.get("expiry", 0)):
             raise RefusedToSign("refused to sign: the quote ends past fifteen minutes or the end of the limits")
+        if int(m["ownNonce"]) > (self.now() + QUOTE_S) * 1000:  # the API serves the current time; a later one would hold back every trade until then
+            raise RefusedToSign("refused to sign: ownNonce is more than fifteen minutes ahead")
         if pair not in limits["pairs"]:
             raise RefusedToSign(f"refused to sign: the limits do not name {pair}")
-        return "trade", usd_e6(pair, n, r)
+        return "trade", usd_e6(pair, n, r, limits.get("rates", {}))
 
-    def _count(self, limits: dict, item: str, size: int) -> None:
+    def _count(self, limits: dict, item: str, size: int, nonce: int | None) -> None:
         """Count one signature on disk before it exists. The same typed data, asked again, counts once."""
         now = self.now()
         if now >= limits.get("expiry", 0):
@@ -212,22 +231,24 @@ class Desk:
         with self._locked():
             if self.limits() != limits:
                 raise RefusedToSign("refused to sign: the limits changed")
-            path, day, seen = self.dir / "signed.jsonl", 0, False
+            path, day, seen, last = self.dir / "signed.jsonl", 0, False, 0
             text = path.read_text() if path.exists() else ""
             whole = text[:text.rfind("\n") + 1]
             if whole != text:  # a write cut off: its signature never left
                 os.truncate(path, len(whole.encode()))
             for line in whole.splitlines():
                 row = json.loads(line)
-                seen = seen or row["id"] == item
+                seen, last = seen or row["id"] == item, max(last, row.get("nonce") or 0)
                 if now < row["at"] + DAY + (WITHDRAW_S if limits["kind"] == "withdraw" else QUOTE_S):  # a signature can be used until its own end
                     day += row["size"]
             if seen:
                 return
+            if nonce is not None and nonce <= last:
+                raise RefusedToSign("refused to sign: ownNonce is not above the last one signed here; ask for a new quote")
             if day + size > e7.scaled6(limits["per_day"]):
                 raise RefusedToSign("refused to sign: the size is above what is left of the 24-hour limit")
             with open(path, "a") as f:
-                f.write(json.dumps({"at": now, "id": item, "size": size}) + "\n")
+                f.write(json.dumps({"at": now, "id": item, "size": size, "nonce": nonce}) + "\n")
                 f.flush()
                 os.fsync(f.fileno())
 
@@ -303,6 +324,8 @@ def answer(desk: Desk, m: Any) -> dict | None:
     if not isinstance(m, dict) or "id" not in m:
         return None
     method, params = m.get("method"), m.get("params") or {}
+    if not isinstance(params, dict) or not isinstance(params.get("arguments") or {}, dict) or not isinstance(params.get("name", ""), str):
+        return {"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32602, "message": "params: an object with a name and an arguments object"}}
     if method == "initialize":
         result: dict = {"protocolVersion": params.get("protocolVersion", "2025-11-25"), "capabilities": {"tools": {}},
                         "serverInfo": {"name": "crx-agent-signer", "version": "1.0.0"}}
@@ -330,7 +353,7 @@ def serve(desk: Desk) -> None:
     for line in sys.stdin:
         try:
             out = answer(desk, json.loads(line))
-        except ValueError:
+        except (ValueError, RecursionError):
             out = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "not JSON"}}
         if out is not None:
             print(json.dumps(out), flush=True)
@@ -347,7 +370,14 @@ def _limits_of(a: argparse.Namespace) -> dict:
         raise ConfigError("the SSH key has no SHA256 fingerprint")
     return {"service": a.service.rstrip("/"), "chain_id": a.chain_id, "core": chain["core"], "key": fp, "ssh_key": a.ssh_key,
             "hosts": a.host, "kind": a.kind, "pairs": [p for p in (a.pairs or "").split(",") if p], "per_act": a.per_act,
-            "per_day": a.per_day, "days": a.days}
+            "per_day": a.per_day, "days": a.days, "rates": dict(r.split("=", 1) for r in a.rate)}
+
+
+def _rate(text: str) -> str:
+    pair, _, rate = text.partition("=")
+    if not dollar_quoted(pair) or not re.fullmatch(r"\d{1,9}(\.\d{1,6})?", rate) or float(rate) == 0:
+        raise argparse.ArgumentTypeError("write it as EUR/USD=1.17")
+    return text
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -361,10 +391,12 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--chain-id", type=int, required=True)
     a.add_argument("--ssh-key", required=True, help="the agent's SSH private key file")
     a.add_argument("--host", action="append", required=True, help="a CRX host the SSH key signs in to")
-    sub.add_parser("init", parents=[a], help="prepare the agent's SSH key").set_defaults(kind="read", pairs="", per_act="0", per_day="0", days=0)
+    sub.add_parser("init", parents=[a], help="prepare the agent's SSH key").set_defaults(kind="read", pairs="", per_act="0", per_day="0", days=0, rate=[])
     a = sub.add_parser("approve", parents=[a], help="the owner signs the agent's limits")
     a.add_argument("--kind", choices=("trade", "withdraw"), default="trade")
     a.add_argument("--pairs", help="such as USD/MXN,USD/BRL")
+    a.add_argument("--rate", action="append", default=[], type=_rate, metavar="EUR/USD=1.17",
+                   help="today's rate of a pair quoted in dollars; once for each such pair")
     a.add_argument("--per-act", required=True, help="the most USD in one trade or withdrawal")
     a.add_argument("--per-day", required=True, help="the most USD in any 24 hours")
     a.add_argument("--days", type=int, required=True, help="days until the limits end")
