@@ -162,6 +162,8 @@ class Desk:
     def sign(self, typed_data: Any) -> dict:
         """Return the account's signature of a trade or a withdrawal inside the limits, else raise RefusedToSign."""
         limits = self.limits()
+        if self.now() >= limits.get("expiry", 0):
+            raise RefusedToSign("refused to sign: the limits ended")
         try:
             primary, message = typed_data["primaryType"], typed_data["message"]
             kind, size = self._read(primary, message, limits)

@@ -107,7 +107,7 @@ def test_a_withdrawal_key_signs_the_accounts_own_withdrawal_only(desk):
 
 def test_the_limits_end_at_their_expiry_and_at_a_stop(desk):
     desk.t += 7 * 86_400
-    with pytest.raises(RefusedToSign, match="end"):
+    with pytest.raises(RefusedToSign, match="limits ended"):
         desk.sign(trade(at=7 * 86_400))
     desk.t = NOW
     desk.http.live = False
