@@ -27,7 +27,7 @@ class Http:
         self.calls.append((url.rsplit("/", 1)[1], json))
         out = {"live": self.live and json.get("nonce") == int(NOW * 1000)}
         if url.endswith("/mandate-text"):
-            out = {"message": {"summary": "s", "account": json["account"], "key": KEY, "kind": "trade", "targets": "EUR/USD,USD/MXN",
+            out = {"message": {"summary": "Agent trades EUR/USD, USD/MXN. Up to USD 1,000 each, USD 1,500 in 24 hours. No withdrawal. Until 2027-01-22 08:00 UTC.", "account": json["account"], "key": KEY, "kind": "trade", "targets": "EUR/USD,USD/MXN",
                                "perActUsdE6": "1000000000", "perDayUsdE6": "1500000000", "expiry": int(NOW) + 7 * 86400,
                                "nonce": int(NOW * 1000), **self.edit}}
         return type("R", (), {"status_code": 200, "json": lambda self: out})()
@@ -53,9 +53,10 @@ def test_approve_signs_the_owners_limits_and_sends_the_login_to_the_service(desk
     td = agent_typed("AgentMandate", body["message"])
     who = Account._recover_hash(_hash_eip191_message(encode_typed_data(full_message=td)), signature=body["signature"])
     assert who == desk.signer._account.address and calls["connect"]["account"] == who.lower()
-    desk.http.edit = {"perDayUsdE6": "9000000000"}
-    with pytest.raises(RefusedToSign, match="not these limits"):
-        desk.approve(LIMITS)
+    for edit in ({"perDayUsdE6": "9000000000"}, {"summary": "Agent reads this account."}):
+        desk.http.edit = edit
+        with pytest.raises(RefusedToSign, match="not these limits"):
+            desk.approve(LIMITS)
 
 
 def test_signs_a_trade_inside_the_limits_and_counts_each_new_signature(desk):
@@ -68,8 +69,14 @@ def test_signs_a_trade_inside_the_limits_and_counts_each_new_signature(desk):
         desk.sign(trade(notional="0.01", leg="ef"))
     with open(desk.dir / "signed.jsonl", "a") as f:
         f.write('{"at"')  # a write cut off
-    desk.t += 86_400
-    desk.sign(trade(notional="1000", leg="ef", at=86_400))
+    for wait, ok in ((86_400, False), (86_400 + 900, True)):  # a quote signed at its first second is good for fifteen minutes
+        desk.t = NOW + wait
+        td = trade(notional="1000", leg="ef", at=wait)
+        if ok:
+            desk.sign(td)
+        else:
+            with pytest.raises(RefusedToSign, match="24-hour"):
+                desk.sign(td)
 
 
 @pytest.mark.parametrize("td", [

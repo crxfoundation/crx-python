@@ -62,6 +62,16 @@ def usd_e6(pair: str, notional_e6: int, rate_e6: int) -> int:
     raise RefusedToSign("refused to sign: limits count US dollars and this pair has no dollar side")
 
 
+def limits_summary(m: dict) -> str:
+    """Return the sentence the owner signs, built from the numbers of the mandate, as the service writes it."""
+    end = f"Until {time.strftime('%Y-%m-%d %H:%M', time.gmtime(int(m['expiry'])))} UTC."
+    each, day = (f"{int(m[k]) // 10**6:,}" + f".{int(m[k]) % 10**6:06d}".rstrip("0").rstrip(".") for k in ("perActUsdE6", "perDayUsdE6"))
+    caps = f"Up to USD {each} each, USD {day} in 24 hours."
+    if m["kind"] == "trade":
+        return f"Agent trades {m['targets'].replace(',', ', ')}. {caps} No withdrawal. {end}"
+    return f"Agent withdraws to this account's own wallet. {caps} No trade. {end}"
+
+
 def agent_typed(primary: str, message: dict) -> dict:
     """Return the typed data of a mandate or a stop. The types and the domain are this module's own."""
     return {
@@ -100,7 +110,8 @@ class Desk:
                 "perActUsdE6": str(e7.scaled6(limits["per_act"])), "perDayUsdE6": str(e7.scaled6(limits["per_day"]))}
         if (not isinstance(message, dict) or {k: message.get(k) for k in want} != want
                 or not abs(int(message["expiry"]) - now - limits["days"] * DAY) < 600
-                or not abs(int(message["nonce"]) / 1000 - now) < 600):
+                or not abs(int(message["nonce"]) / 1000 - now) < 600
+                or message.get("summary") != limits_summary(message)):
             raise RefusedToSign("refused to sign: the service's text is not these limits")
         self._put_limits({**limits, "account": account, "expiry": int(message["expiry"]), "nonce": int(message["nonce"])})
         return self._post("/mandate", {"message": message, "signature": self._sign_agent("AgentMandate", message)})
@@ -207,7 +218,7 @@ class Desk:
             for line in whole.splitlines():
                 row = json.loads(line)
                 seen = seen or row["id"] == item
-                if now < row["at"] + DAY + (WITHDRAW_S if limits["kind"] == "withdraw" else 0):
+                if now < row["at"] + DAY + (WITHDRAW_S if limits["kind"] == "withdraw" else QUOTE_S):  # a signature can be used until its own end
                     day += row["size"]
             if seen:
                 return
@@ -220,9 +231,10 @@ class Desk:
 
     @contextmanager
     def _locked(self) -> Iterator[None]:
+        if fcntl is None:  # without a file lock two processes could pass the day limit together
+            raise ConfigError("this signer needs a file lock; run it on Linux or macOS")
         with open(self.dir / "lock", "w") as f:
-            if fcntl is not None:
-                fcntl.flock(f, fcntl.LOCK_EX)
+            fcntl.flock(f, fcntl.LOCK_EX)
             yield
 
     def limits(self) -> dict:
