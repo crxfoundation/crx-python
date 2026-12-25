@@ -98,7 +98,7 @@ print(f"Settlement time: {settles:%Y-%m-%d %H:%M} UTC")
 d = c.deposit(100)                                 # USDC from the seat wallet
 print(d.status, c.balance().free)
 
-q = c.quote("USD/MXN", "buy", 100, settles=settles)  # best firm quote, nothing accepted
+q = c.quote("USD/MXN", "buy", 100, settles=settles)  # one firm quote, nothing accepted
 print(q.pair, q.side, q.notional, q.rate, q.settles_at, q.closes_at)
 if q.rate <= 19.5:                                 # the most MXN to pay for 1 USD
     t = c.accept(q)                                # accept before q.closes_at
@@ -126,11 +126,11 @@ If the quote is refused after the deposit, request it again, or withdraw the dep
 | `markets()` | Lists each pair with its session, pause state, notional limits and premium cap, with no key. |
 | `market(pair)` | Returns one pair, or raises `market_paused` when this network does not offer it. |
 | `next_check()` | Returns the time of the next hourly check, UTC, with no request. |
-| `quote(pair, side, notional, settles=)` | Opens an RFQ and returns the best firm quote after the 10 s window. |
+| `quote(pair, side, notional, settles=)` | Opens an RFQ and returns one firm quote after the 10 s window. |
 | `ask(pair, side, notional, settles=)` | Opens an RFQ and returns at once, and `.quote()` on the result returns the winner after the 10 s window. |
 | `accept(quote)`, `trade(quote)` | Signs the trade, posts it once and waits up to `wait` for `open` or `refused`. |
 | `reject(quote)` | Sends nothing, and makes a later `accept()` on the quote's RFQ raise `quote_rejected`. |
-| `close_trade(trade_id, to=None)` | Closes an open trade with its counterparty, when the gateway offers it and picks the counterparty's answer; else the best quote of another seat, or of the seat `to` names, takes over this seat's side. Waits up to `wait` for `closed` or `refused`. |
+| `close_trade(trade_id, to=None)` | Closes an open trade with its counterparty, when the gateway offers it and picks the counterparty's answer; else a quote of another seat, or of the seat `to` names, takes over this seat's side. Waits up to `wait` for `closed` or `refused`. |
 | `close_requests()`, `answer_close(request, rate)` | Yields each request of a counterparty to close a trade with this seat. `answer_close()` answers one; an answer the gateway picks closes the trade for both seats. |
 | `deposit(amount)` | Deposits USDC and waits up to `wait` for it to count in free collateral. On testnet, it first mints the test USDC the wallet lacks. |
 | `withdraw(amount=None)` | Withdraws USDC to the seat wallet, or all free collateral with no amount. |
@@ -210,7 +210,7 @@ c.quote_live(lambda rfq: "18.49" if rfq.pair == "USD/MXN" else None, seconds=600
 
 `rfqs()`: a seat with no collateral receives no RFQ. `only=` (an `Ask` or an RFQ id) yields that RFQ alone. `after=` (an `Rfq.seq`) starts after that RFQ. With `recover_restore=True`, a cursor that the gateway refuses after a service restore restarts the stream from the start of the tape, once per stream; a second refusal raises `conflict`. The stream ends after `wait=` seconds or when `stop=` is set, and by default never ends.
 
-`send_quote()`: normal RFQs take quotes for 10 seconds. The taker gets the best quote only. The SDK signs a premium of 0 and the settlement in `rfq.expiry`. Pass `premium_bps=` or `expiry=` (a datetime, unix ms or a timedelta bound) when the rate prices other terms. The call waits until the RFQ's `closes_at` for a new deposit to count. The quote binds the seat until the RFQ's `quote_expiry_max` or a `drop_quote()`. Nothing is signed after the accept. A later quote on the same RFQ replaces the earlier one.
+`send_quote()`: normal RFQs take quotes for 10 seconds. The taker receives one quote. The SDK signs a premium of 0 and the settlement in `rfq.expiry`. Pass `premium_bps=` or `expiry=` (a datetime, unix ms or a timedelta bound) when the rate prices other terms. The call waits until the RFQ's `closes_at` for a new deposit to count. The quote binds the seat until the RFQ's `quote_expiry_max` or a `drop_quote()`. Nothing is signed after the accept. A later quote on the same RFQ replaces the earlier one.
 
 `quote_live()`: `price(rfq)` returns a rate with at most 6 decimals, or `None` to pass. `log=` takes one line per event (default `print`).
 
