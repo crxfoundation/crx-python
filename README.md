@@ -81,13 +81,19 @@ Each call signs, checks amounts and reads the status itself. A refusal raises a 
 
 ```python
 import crx
+from datetime import datetime, timedelta, timezone
 
 c = crx.Client(network="mainnet", allow_mainnet=True)  # reads CRX_WALLET_PK
 
-market = c.market("USD/MXN")
-if market.paused:
-    raise SystemExit("USD/MXN takes no settlement at this time. No deposit was made.")
+try:
+    market = c.market("USD/MXN")
+except crx.CrxError as e:
+    raise SystemExit(f"No deposit was made: {e}")
 settles = market.next_valid_end(2 * 60 * 60)       # the next time that settles, 2 hours ahead or later
+latest = datetime.now(timezone.utc) + timedelta(seconds=market.max_tenor_s or 0)
+if market.paused or settles > latest:
+    raise SystemExit("No deposit was made: USD/MXN has no settlement time open to a new trade.")
+print(f"Settlement time: {settles:%Y-%m-%d %H:%M} UTC")
 
 d = c.deposit(100)                                 # USDC from the seat wallet
 print(d.status, c.balance().free)
