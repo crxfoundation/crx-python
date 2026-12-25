@@ -73,7 +73,7 @@ The script runs the API Quickstart on testnet: deposit, request a quote, accept,
 15:41:34 6/6 Withdraw 1000 USDC POST /withdraw             -> accepted
 ```
 
-On mainnet, start with the script of the [API Quickstart](https://discover.crxfx.com/api-docs/api-overview) page on Discover. `examples/quickstart.py` is the same script. It deposits 100 USDC and requests a quote for 100 USD of USD/MXN. It accepts the quote at 19.5 or lower, reads the positions and withdraws 50 USDC.
+On mainnet, start with the script of the [API Quickstart](https://discover.crxfx.com/api-docs/api-overview) page on Discover. `examples/quickstart.py` is the same script. It deposits 100 USDC and requests a quote for 100 USD of USD/MXN. It accepts the quote at 19.5 or lower, reads the positions and prints the command that withdraws 50 USDC.
 
 ## Tasks
 
@@ -108,11 +108,11 @@ else:
 
 for p in c.positions():
     print(p.pair, p.side, p.notional, p.entry_price, p.settles_at, p.unrealized_pnl)
-w = c.withdraw(50)                                 # c.withdraw() withdraws all free collateral
-print(w.amount, w.status)
+# After the next hourly check: c.withdraw(50), or c.withdraw() for all free collateral.
+print(f"Withdraw after {c.next_check():%Y-%m-%d %H:%M} UTC")
 ```
 
-If the quote is refused after the deposit, request it again, or withdraw the deposit with `c.withdraw()` after the next hourly check.
+If no quote arrives or the quote is refused after the deposit, request it again with `c.quote()`, or withdraw the deposit with `c.withdraw()` after the next hourly check.
 
 `network` is `"testnet"` (default, Avalanche Fuji) or `"mainnet"` (Ethereum). The wallet pays the network fee of a deposit, and CRX sends every other transaction and pays its fee. `unrealized_pnl` is in USDC, from the seat's side.
 
