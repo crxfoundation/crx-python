@@ -112,7 +112,7 @@ for p in c.positions():
 print(f"Withdraw after {c.next_check():%Y-%m-%d %H:%M} UTC")
 ```
 
-If no quote arrives or the quote is refused after the deposit, request it again with `c.quote()`, or withdraw the deposit with `c.withdraw()` after the next hourly check.
+If no quote arrives or the quote is refused after the deposit, request it again with `c.quote()`, or withdraw the deposit with `c.withdraw()` after the next hourly check. Do not run the full script again: it makes a new deposit. If the withdrawal is refused because the deposit has not settled, request it again after the following check.
 
 `network` is `"testnet"` (default, Avalanche Fuji) or `"mainnet"` (Ethereum). The wallet pays the network fee of a deposit, and CRX sends every other transaction and pays its fee. `unrealized_pnl` is in USDC, from the seat's side.
 
