@@ -112,6 +112,8 @@ w = c.withdraw(50)                                 # c.withdraw() withdraws all 
 print(w.amount, w.status)
 ```
 
+If the quote is refused after the deposit, request it again, or withdraw the deposit with `c.withdraw()` after the next hourly check.
+
 `network` is `"testnet"` (default, Avalanche Fuji) or `"mainnet"` (Ethereum). The wallet pays the network fee of a deposit, and CRX sends every other transaction and pays its fee. `unrealized_pnl` is in USDC, from the seat's side.
 
 ## Calls
