@@ -80,17 +80,19 @@ On mainnet, start with the script of the [API Quickstart](https://discover.crxfx
 Each call signs, checks amounts and reads the status itself. A refusal raises a `crx.CrxError` with a `code` ([Errors](#errors)).
 
 ```python
-import time
-
 import crx
 
 c = crx.Client(network="mainnet", allow_mainnet=True)  # reads CRX_WALLET_PK
 
+market = c.market("USD/MXN")
+if market.paused:
+    raise SystemExit("USD/MXN takes no settlement at this time. No deposit was made.")
+settles = market.next_valid_end(2 * 60 * 60)       # the next time that settles, 2 hours ahead or later
+
 d = c.deposit(100)                                 # USDC from the seat wallet
 print(d.status, c.balance().free)
 
-week = int(time.time()) + 7 * 86_400              # Unix seconds, UTC
-q = c.quote("USD/MXN", "buy", 100, settles=week)   # best firm quote, nothing accepted
+q = c.quote("USD/MXN", "buy", 100, settles=settles)  # best firm quote, nothing accepted
 print(q.pair, q.side, q.notional, q.rate, q.settles_at, q.closes_at)
 if q.rate <= 19.5:                                 # the most MXN to pay for 1 USD
     t = c.accept(q)                                # accept before q.closes_at
