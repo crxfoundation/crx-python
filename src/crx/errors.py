@@ -309,7 +309,7 @@ class UnknownOrEnded(CrxError):
 
 
 class TradeUnknown(CrxError):
-    """The trade may be on the chain. Do not trade again. Read ``trades()``, or ``positions()`` after the time in the
+    """The trade may be on the chain. Do not trade again. Read ``trades()`` or ``positions()`` after the time in the
     message."""
     code = "trade_unknown"
 
