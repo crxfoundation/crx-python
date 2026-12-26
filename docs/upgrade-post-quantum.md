@@ -26,7 +26,7 @@ Run each command below from the client's working directory, on the machine or in
 Replace the crx-python line in the dependency file with:
 
 ```text
-crx-python[pq] @ git+https://github.com/crxfoundation/crx-python@v0.6.2
+crx-python[pq] @ git+https://github.com/crxfoundation/crx-python@v0.6.3
 ```
 
 The `pq` extra installs `cryptography>=48`, which holds ML-DSA-65. Then install from that file, so that the file stays the one record of the version:
@@ -139,7 +139,7 @@ The SDK raises a `crx.CrxError`. Read `e.code` and `e.gateway_code`. Do not retr
 
 | Error | Meaning | Action |
 |---|---|---|
-| `config` naming `pip install "crx-python[pq]"` | cryptography is older than 48. | Repeat step 1. |
+| `config` naming `pip install "cryptography>=48"` | cryptography is older than 48. | Repeat step 1. |
 | `config`: the key file is open to other users | Other users can read `pq.key`. | `chmod 600 /path/to/pq.key`. |
 | `config`: the key file holds no ML-DSA-65 private key | `pq.key` is not the file step 2 wrote. | Point `CRX_PQ_KEY_FILE` at that file. When that file is lost, do step 2 with a new path, then steps 3 and 4. |
 | `pq_signature_required` | CRX requires the post-quantum part and the call carried none. | Set `CRX_PQ_KEY_FILE` for that process (step 4). |

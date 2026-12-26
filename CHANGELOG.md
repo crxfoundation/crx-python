@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.6.3
 
-- A long `/trades` read (`trades()`, `rfqs()`, `quote_live()`, `close_requests()`, `answer_close()` and the test request worker) sends its first 40 pages of 1000 back to back and each later page 0.25 s apart, under the default read limit. A 429 on a page waits its Retry-After (at least 1 s) and reads the same page again, at most 5 times a read and never past the call's `wait`; a Retry-After over 30 s raises `RateLimited` as before. No call, field, error code or argument default changes.
+- After a 409 `conflict` on an accept, the package raises `trade_unknown` instead of `quote_expired`: the trade can be open. Call `accept()` again on the same quote with the same client. It reads the trade and signs nothing. Do not trade again while it reads `sending` or `pending`. After a restart, read `GET /trades` to its last page once the time that the error names has passed, 120 s after the RFQ's `quote_expiry_max`.
+- The install line names `@v0.6.3`. A client gets these changes only when it installs this version.
+- A long `/trades` read (`trades()`, `rfqs()`, `quote_live()`, `close_requests()`, `answer_close()` and the test request worker) sends its first 40 pages of 1000 back to back and each later page 0.25 s apart, under the default read limit. A 429 on a page waits its Retry-After (at least 1 s) and reads the same page again, at most 5 times a read and never past the call's `wait`; a Retry-After over 30 s raises `RateLimited` as before.
 - `accept()`, `trade()` and the check before the next accept read `GET /trades` before a trade with no `trade_status` reads `refused`. An RFQ that reads `expired` or `cancelled`, or a quote end with no position, leaves the trade `pending` until `trade.opened`, `trade.refused` or `rfq.expired` is there. `rfq.cancelled` ends the wait 120 s after the quote end. The `trade_unknown` message names `GET /trades`. Before, such a trade could read `refused` and still open, for example after a 503 `service_restarting`.
 - A 409 `conflict` on a signed accept raises `TradeUnknown` (`trade_unknown`), and the SDK keeps the accept: the next `accept()` or `trade()` on that quote reads `GET /trades`. Before, it raised `QuoteExpired` (`quote_expired`) and dropped the accept, although the trade could be open.
 - `confirm()` and `quote_live()` read a quote as lost on an ended RFQ only after `GET /trades` shows how the RFQ ended. Until then the wait goes on, and `confirm()` ends with `quote_lost.reason` `timeout`. `rfq.accepted` for the quote on the tape counts as the accept. `quote_live()` follows such a quote until the tape names its end, or until `seconds` pass. Before, a quote could read `expired` or `cancelled` while its trade was open.
@@ -13,7 +15,8 @@
 - `confirm()` reads the trade status from `GET /trades` when the RFQ names none.
 - `close_trade()` and `answer_close()`: a refusal of a repeated close signature no longer raises, because the first post can hold the signature. The round decides. After the signature is sent, a refused or unreadable answer to a read, or an unreadable answer to the signature, no longer raises: the wait goes on. A close not decided when the wait ends reads `pending`; before, `close_trade()` could read `sending`.
 - `accept()` and `trade()` on a quote signed before: a `trade.retracted` or `trade.refused` on `GET /trades` stands over a position that still reads `open`. An open position with no `trade.opened` on the tape reads `Trade.provisional` True. It stands over `rfq.expired`, also in the first 120 s after the quote end.
-- No call, field, error code or argument default is added or removed.
+- The error for a cryptography package older than 48 names `pip install "cryptography>=48"`.
+- No call, field or error code is added or removed, and no argument default changes.
 
 ## 0.6.2 (7 Dec 2026)
 

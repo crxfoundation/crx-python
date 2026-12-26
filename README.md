@@ -7,7 +7,7 @@ Trade FX forwards on CRX from Python.
 ## Install
 
 ```bash
-pip install "crx-python[pq] @ git+https://github.com/crxfoundation/crx-python@v0.6.2"
+pip install "crx-python[pq] @ git+https://github.com/crxfoundation/crx-python@v0.6.3"
 ```
 
 The `pq` extra installs cryptography 48 or later, for the post-quantum key.
@@ -148,7 +148,7 @@ print(w.amount, w.status)
 - The time is sent as given, never moved. It must be at least the pair's shortest tenor (`tenor.min_secs`, 1 h on mainnet) plus 3 minutes from now, outside the next long close and within the longest tenor. Else `bad_request` names the next time that settles in `details["next_time"]`. A request sent again after a collateral refusal is checked again.
 - A missing `settles` (with no `expiry`) raises `bad_request`. So does any other value: a tenor (`"1M"`), an hour tenor (`"1H"`), a date (`"2026-12-18"`), a time with no timezone, a bool, or a number in milliseconds.
 
-`Quote.settles_at` is the settlement time, `Quote.expires_at` the quote end, and `Quote.closes_at` the last time to accept (120 s after the request). `accept()` signs only a premium within the market's `max_premium_bps`.
+`Quote.settles_at` is the settlement time, `Quote.expires_at` the quote end, and `Quote.closes_at` the last time to accept (120 s after the request). A signed accept can still open a trade until 120 s after `Quote.rfq["quote_expiry_max"]` (Unix seconds), which can be later than `expires_at`. `accept()` signs only a premium within the market's `max_premium_bps`.
 
 `Trade.status` is `open` or `refused`, or `sending` or `pending` when `wait` ends first. `Deposit.status` is `credited` or `pending`, and `Deposit.counted` is true once the deposit counts in free collateral. `Withdraw.status` is `sending`, `pending` or `accepted` while in progress, and `paid`, `partial`, `refused` or `returned` when final.
 
@@ -226,7 +226,7 @@ The custodian must allow EIP-191 text signing. The client logs in with one signa
 An ML-DSA-65 (FIPS 204) key bound to the seat wallet adds a second signature to each sign-in. Install the SDK with the `pq` extra (cryptography 48 or later), make the key, then bind it once. Step-by-step upgrade of an existing client, error actions and rollback: [docs/upgrade-post-quantum.md](docs/upgrade-post-quantum.md).
 
 ```bash
-pip install "crx-python[pq] @ git+https://github.com/crxfoundation/crx-python@v0.6.2"
+pip install "crx-python[pq] @ git+https://github.com/crxfoundation/crx-python@v0.6.3"
 ```
 
 ```python
@@ -263,7 +263,7 @@ Quick Start, in Test mode:
 2. Install the SDK:
 
    ```bash
-   pip install "git+https://github.com/crxfoundation/crx-python@v0.6.2"
+   pip install "git+https://github.com/crxfoundation/crx-python@v0.6.3"
    ```
 
 3. Load the guardian wallet. Set the key from a file your firm controls: `export GUARDIAN_KEY="$(cat guardian.key)"`.
@@ -314,6 +314,7 @@ Every error is a `crx.CrxError`. Branch on `.code`. Show `str(e)`: on a gateway 
 | `not_whitelisted`, `seat_not_ready` | Finish onboarding the seat. |
 | `seat_cannot_sign` | Use an EOA or MPC address. A contract wallet cannot sign trades. |
 | `market_paused` | Wait until `markets()` shows the pair live. |
+| `platform_paused` | Trading is paused. Request a new quote later. |
 | `below_min`, `above_max` | Change the notional. From `withdraw()` with no amount, free collateral is under 1 USDC. |
 | `insufficient_collateral` | Deposit more, or withdraw at most `details["free"]` when `withdraw()` raised it. |
 | `no_quotes`, `rfq_cancelled`, `quote_expired`, `quote_rejected`, `quote_not_yours`, `rate_out_of_band` | Request a new quote. `rfq_cancelled.reason` names why. |
@@ -321,7 +322,7 @@ Every error is a `crx.CrxError`. Branch on `.code`. Show `str(e)`: on a gateway 
 | `service_unavailable` | Call again later, or request a new quote. |
 | `own_round_open` | Wait until the seat's last round closes. |
 | `quote_dropped` | Pass `.best`, the best live quote on the same RFQ, to `accept()` when it is not `None`. |
-| `trade_unknown` | Do not trade again. Read `trades()` or `positions()` after the time the message names. |
+| `trade_unknown` | Do not trade again. `accept()` with the first quote reads its trade and signs nothing. After a restart, read `trades()` or `positions()` after the time the message names, 120 s after the RFQ's `quote_expiry_max`. |
 | `earlier_outcome` | Read the earlier call's answer in `details`, then call again. |
 | `quote_lost`, `quote_window_closed`, `leg_id_taken` | Quote again, or quote the next RFQ. `quote_lost.reason` is `another_maker`, `expired`, `cancelled`, `dropped` or `timeout`. After `timeout` the quote can still be accepted: call `confirm()` again, or read `GET /trades`. |
 | `leg_live` | Quote again, or call `drop_quote(rfq, leg_id=err.leg_id)`. |
@@ -334,7 +335,7 @@ Every error is a `crx.CrxError`. Branch on `.code`. Show `str(e)`: on a gateway 
 | `already_accepted` | The taker accepted before the drop. Call `confirm()`. |
 | `unknown_or_ended` | The RFQ ended. Nothing to drop. |
 | `deposit_failed`, `bad_answer` | Read `balance()` before the next deposit or call. |
-| `withdraw_in_progress`, `trade_in_flight` | Withdraw again once the earlier withdraw is paid, or the opening trade has an answer. |
+| `withdraw_in_progress`, `trade_in_flight` | Withdraw again once the earlier withdraw is paid, or the opening trade has an answer. `trade_in_flight` on an accept: this accept opened no trade. Request a new quote once the trade in progress has an answer. |
 | `withdraw_unknown` | Call `withdraw()` with the same amount to read it. |
 | `viewer_cap` | Remove one of the 5 viewers first. |
 | `refused_to_sign` | Read the message. The SDK signed nothing. |
