@@ -1,5 +1,7 @@
 """A long tape read stays under the read limit and waits out a short 429."""
 
+import threading
+
 import crx
 import pytest
 
@@ -27,12 +29,14 @@ def tape(refusals, retry_after):
     return serve, reads
 
 
-# A case: its name, the read, the 429s and their Retry-After, the waits, and the reads of the page after 42000.
+# A case: its name, the read (rfqs with its wait in s), the 429s and their Retry-After, the waits, and the reads
+# of the page after 42000.
 CASES = [
     ("trades: one short 429", "trades", 1, 2, GAP + [2.0] + GAP, 2),
-    ("rfqs catch-up: one short 429", "rfqs", 1, 2, GAP + [2.0] + GAP, 2),
+    ("rfqs catch-up: one short 429", ("rfqs", 60), 1, 2, GAP + [2.0] + GAP, 2),
     ("trades: a 429 over 30 s raises", "trades", 1, 120, GAP, 1),
     ("trades: the sixth 429 raises", "trades", 6, 1, GAP + [1.0] * 5, 6),
+    ("rfqs catch-up: a wait past its end raises", ("rfqs", 2), 1, 5, GAP, 1),
 ]
 
 
@@ -50,7 +54,9 @@ def test_a_long_tape_read_paces_and_waits_out_a_short_429(
     c._sleep = sleep
     serve, reads = tape(refusals, retry_after)
     session.routes[("GET", "/trades")] = serve
-    run = (lambda: c.trades()) if read == "trades" else (lambda: list(c.rfqs(after=0, wait=0)))
+    stop = threading.Event()
+    stop.set()  # the rfqs stream ends after its catch-up
+    run = (lambda: c.trades()) if read == "trades" else (lambda: list(c.rfqs(after=0, wait=read[1], stop=stop)))
     if page_reads == 2:
         got = run()
         assert reads == [n * 1000 for n in range(43)] + [n * 1000 for n in range(42, 46)]

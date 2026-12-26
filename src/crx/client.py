@@ -735,7 +735,7 @@ class Client:
         Key trades on ``trade_id``. ``trade.retracted`` can take back a ``trade.opened`` until ``trade.final``
         arrives, or a ``trade.opened`` carries ``final: true``.
 
-        A long tape reads its first 40 pages of 1000 at once and each later page 0.25 s apart, under the
+        A long tape reads its first 40 pages of 1000 back to back and each later page 0.25 s apart, under the
         read limit. A rate-limited page waits its Retry-After and reads again, at most 5 times a call.
 
         Args:
@@ -1131,6 +1131,8 @@ class Client:
         Answer one with ``answer_close()`` before ``Rfq.closes_at``. A gateway that does not offer closes with
         the counterparty sends no request.
 
+        A rate-limited read waits its Retry-After and reads again, at most 5 times a read and never past ``wait``.
+
         Args:
             after: Start after this ``Rfq.seq``. Defaults to the start of the tape.
             wait: Seconds until the stream ends. Defaults to no end.
@@ -1147,6 +1149,8 @@ class Client:
         The gateway picks an answer inside the price band ahead of other quotes, up to a set price difference,
         and the trade ends for both seats. The SDK checks the close against the trade and the rate, then signs
         it. A gateway that does not offer closes with the counterparty sends no request.
+
+        A rate-limited read waits its Retry-After and reads again, at most 5 times a read and never past ``wait``.
 
         Args:
             rate: The close rate for the trade's pair, up to 6 decimals.
@@ -1767,6 +1771,8 @@ class Client:
         The gateway sends RFQs only to a maker seat with collateral. Each RFQ comes once, from another
         seat, inside its quote window. The first maker call starts the keepalive (see ``Client``).
 
+        A rate-limited read waits its Retry-After and reads again, at most 5 times a read and never past ``wait``.
+
         Args:
             after: Start after this ``Rfq.seq``. Defaults to the start of the tape.
             wait: Seconds until the stream ends. Defaults to no end.
@@ -1869,7 +1875,8 @@ class Client:
 
         Each round reads new RFQs for 2 s, posts one binding quote per priced RFQ, then reads each live
         quote once. It drops a quote that has no accept 10 s after its RFQ closes. At the end, on Ctrl-C
-        or on an error, it drops every live quote.
+        or on an error, it drops every live quote. A rate-limited read waits its Retry-After, never past
+        the round's 2 s.
 
         Args:
             price: Takes an ``Rfq`` and returns a rate with at most 6 decimals, or None to skip the RFQ.
