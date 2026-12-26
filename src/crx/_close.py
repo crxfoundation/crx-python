@@ -513,10 +513,10 @@ def close_trade(c: "Client", trade_id: Any, to: Any, wait: float, poll: float = 
 # ── the tape ──────────────────────────────────────────────────────────────────
 
 
-def _tape(c: "Client", cursor: int, until: float | None) -> tuple[list, int]:
+def _tape(c: "Client", cursor: int, until: float | None, stop: Any = None) -> tuple[list, int]:
     """Read the tape after ``cursor``. A transient error after the first page returns the pages read. No
-    rate-limit wait ends after ``until``."""
-    rows, out, pace = [], cursor, Pace(c, until)
+    rate-limit wait ends after ``until`` or starts after ``stop`` is set."""
+    rows, out, pace = [], cursor, Pace(c, until, stop)
     while True:
         try:
             got, out = _page(c, out, pace)
@@ -638,7 +638,7 @@ def requests(c: "Client", after: int | None, wait: float | None, poll: float, st
     seen: set[str] = set()
     while True:
         try:
-            rows, cursor = _tape(c, cursor, end)
+            rows, cursor = _tape(c, cursor, end, stop)
         except TRANSIENT as e:
             _backoff(c, e, poll, "close_requests", end)
             rows = []
