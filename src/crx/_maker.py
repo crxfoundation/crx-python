@@ -192,6 +192,40 @@ def _page_with_restore(
         return rows, cursor, True
 
 
+class RoundTape:
+    """What ``GET /trades`` says of one round. A view that reads ended does not prove how the round ended.
+
+    ``says(kind, data)`` names one event of the tape: ``won``, ``lost``, ``cancelled`` or None. The strongest
+    word stands: ``won``, then ``lost``, then ``cancelled``."""
+
+    RANK = (None, "cancelled", "lost", "won")
+
+    def __init__(self, c: "Client", after: int, says: Any):
+        self.c, self.seq, self.says = c, after, says
+        self.said: str | None = None
+
+    def read(self, until: float | None) -> str | None:
+        """Read to the last page. Return the word, or None when no event names one. A read that stops before the
+        last page returns ``won`` or None. A restored tape is read once from the start."""
+        pace, restored = Pace(self.c, until), False
+        while True:
+            try:
+                rows, seq = _page(self.c, self.seq, pace)
+            except CrxError as e:
+                if self.seq and not restored and e.status == 409 and e.details.get("field") == "after":
+                    restored, self.seq, self.said = True, 0, None
+                    continue
+                log.info("GET /trades: %s; the round is not decided", e.code)
+                return "won" if self.said == "won" else None
+            for row in rows:
+                d = row.get("data") if isinstance(row, dict) else None
+                if isinstance(d, dict):
+                    self.said = max(self.said, self.says(row.get("type"), d), key=self.RANK.index)
+            self.seq = seq
+            if len(rows) < PAGE:
+                return self.said
+
+
 def _opened(rows: list) -> Iterator[Rfq]:
     for row in rows:
         if isinstance(row, dict) and row.get("type") == "rfq.opened" and isinstance(row.get("data"), dict):
@@ -512,8 +546,10 @@ def drop(c: "Client", q: Any, leg_id: Any = None) -> Drop:
 
 
 def _accepted(c: "Client", q: MakerQuote, end: float, poll: float) -> None:
-    """Wait for the accept. Read the RFQ view every third poll, because the taker shares its rate limit."""
-    n = -1
+    """Wait for the accept. Read the RFQ view every third poll, because the taker shares its rate limit. A view
+    that reads the quote as lost is checked on ``GET /trades``; until an event there says so, the wait goes on."""
+    tape = RoundTape(c, q.rfq.seq or 0, lambda kind, d: _quote_word(q, kind, d))
+    n, why = -1, None
     while True:
         n += 1
         if n % 3 == 0 or c._clock() >= end:
@@ -525,11 +561,42 @@ def _accepted(c: "Client", q: MakerQuote, end: float, poll: float) -> None:
                 if own_status(view, q.quote_id) == "accepted":
                     return
                 why = lost(view, q.quote_id)
-                if why is not None:
+                said, ended = None, _past_end(c, q)  # before the read: the tape read after it holds every accept
+                if why == "dropped" and str(view.get("status") or "").lower() in LIVE:
+                    said = "lost"  # the RFQ still takes quotes, so it holds no accept
+                elif why is not None:
+                    said = tape.read(end)
+                if said == "won":
+                    return
+                if said == "lost" or (said == "cancelled" and ended):
                     raise QuoteLost(LOST[why], reason=why, details={"rfq_id": q.rfq_id})
         if c._clock() >= end:
+            if why is not None:
+                raise QuoteLost("the RFQ ended, and GET /trades does not say yet whether your quote was accepted; "
+                                "call confirm() again", reason="timeout", details={"rfq_id": q.rfq_id})
             raise QuoteLost("no accept before the wait ended", reason="timeout", details={"rfq_id": q.rfq_id})
         c._sleep(poll)
+
+
+def _quote_word(q: MakerQuote, kind: Any, d: dict) -> str | None:
+    """Return what one tape event says of the quote, for ``RoundTape``."""
+    def names(key: str, word: Any) -> bool:
+        return word is not None and str(d.get(key) or "").lower() == str(word).lower()
+
+    if not names("rfq_id", q.rfq_id):
+        return None
+    if kind == "rfq.accepted":  # only the winning maker reads it
+        return "won" if names("quote_id", q.quote_id) else "lost"
+    if kind == "rfq.expired" or (kind == "quote.dropped" and names("leg_id", q.leg_id)) or (
+            kind == "quote.expired" and names("quote_id", q.quote_id)):
+        return "lost"
+    return "cancelled" if kind == "rfq.cancelled" else None
+
+
+def _past_end(c: "Client", q: MakerQuote) -> bool:
+    """Return True once READ_AFTER_END s have passed since the quote's end."""
+    from .client import READ_AFTER_END
+    return q.expires_at is not None and c._clock() >= q.expires_at.timestamp() + READ_AFTER_END
 
 
 def own_status(view: dict, quote_id: str) -> str:
@@ -540,7 +607,7 @@ def own_status(view: dict, quote_id: str) -> str:
 
 
 def lost(view: dict, quote_id: str) -> str | None:
-    """Return why the quote opened no trade, or None while it still can. A maker's view lists its quotes only."""
+    """Return why the view reads the quote as lost, or None. A maker's view lists its quotes only."""
     own = own_status(view, quote_id)
     if own == "accepted":
         return None
@@ -570,7 +637,18 @@ def confirm(c: "Client", q: Any, timeout: float | None, poll: float, wait: float
         end = now + max(float(timeout), 0.0)
     _accepted(c, q, end, poll)
     log.info("rfq %s: accepted; the quote binds, nothing more to sign", q.rfq_id)
-    status, view = c._settle(lambda: c._gw.request("GET", f"/rfqs/{q.rfq_id}"), "trade_status", wait)
+    rec = {"rfq_id": q.rfq_id, "end": 0, "seq": q.rfq.seq or 0, "said": None, "held": False, "sure": False,
+           "accepted": True}
+
+    def read() -> dict:
+        view = c._gw.request("GET", f"/rfqs/{q.rfq_id}")
+        if not isinstance(view, dict) or view.get("trade_status"):
+            return view
+        word = c._tape_word(rec, False)  # an ended view can name no trade status: GET /trades does
+        return view if word is None else dict(view, trade_status=word, trade_provisional=rec["held"],
+                                              trade_final=rec["sure"])
+
+    status, view = c._settle(read, "trade_status", wait)
     tx = _word(view.get("trade_tx"))
     log.info("rfq %s %s: tx %s", q.rfq_id, status, tx)
     return Trade(status=status, rfq_id=q.rfq_id, quote_id=q.quote_id, pair=q.pair, side=q.side,
@@ -598,9 +676,7 @@ def live(c: "Client", price: Any, seconds: Any, out: Any) -> list[Trade]:
     def drop_live(q: MakerQuote) -> bool:
         try:
             c.drop_quote(q)
-        except UnknownOrEnded:
-            pass
-        except CrxError:
+        except CrxError:  # unknown_or_ended too: an ended RFQ can hold an accept
             return False
         return True
 

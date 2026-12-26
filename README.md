@@ -120,7 +120,7 @@ print(w.amount, w.status)
 | `ask(pair, side, notional, settles=)` | Opens an RFQ and returns at once, and `.quote()` on the result returns the winner after the 10 s window. |
 | `accept(quote)`, `trade(quote)` | Signs the trade, posts it once and waits up to `wait` for `open` or `refused`. |
 | `reject(quote)` | Sends nothing, and makes a later `accept()` on the quote's RFQ raise `quote_rejected`. |
-| `close_trade(trade_id, to=None)` | Closes an open trade with its counterparty, when the gateway offers it and picks the counterparty's answer; else the best quote of another seat, or of the seat `to` names, takes over this seat's side. Waits up to `wait` for `closed` or `refused`. |
+| `close_trade(trade_id, to=None)` | Closes an open trade with its counterparty, when the gateway offers it and picks the counterparty's answer; else a quote of another seat, or of the seat `to` names, takes over this seat's side. Waits up to `wait` for `closed` or `refused`; `pending` means that the close can still take effect. |
 | `close_requests()`, `answer_close(request, rate)` | Yields each request of a counterparty to close a trade with this seat. `answer_close()` answers one; an answer the gateway picks closes the trade for both seats. |
 | `deposit(amount)` | Deposits USDC and waits up to `wait` for it to count in free collateral. On testnet, it first mints the test USDC the wallet lacks. |
 | `withdraw(amount=None)` | Withdraws USDC to the seat wallet, or all free collateral with no amount. |
@@ -321,9 +321,9 @@ Every error is a `crx.CrxError`. Branch on `.code`. Show `str(e)`: on a gateway 
 | `service_unavailable` | Call again later, or request a new quote. |
 | `own_round_open` | Wait until the seat's last round closes. |
 | `quote_dropped` | Pass `.best`, the best live quote on the same RFQ, to `accept()` when it is not `None`. |
-| `trade_unknown` | Do not trade again. Read `positions()` after the time the message names. |
+| `trade_unknown` | Do not trade again. Read `trades()` or `positions()` after the time the message names. |
 | `earlier_outcome` | Read the earlier call's answer in `details`, then call again. |
-| `quote_lost`, `quote_window_closed`, `leg_id_taken` | Quote again, or quote the next RFQ. `quote_lost.reason` is `another_maker`, `expired`, `cancelled`, `dropped` or `timeout`. |
+| `quote_lost`, `quote_window_closed`, `leg_id_taken` | Quote again, or quote the next RFQ. `quote_lost.reason` is `another_maker`, `expired`, `cancelled`, `dropped` or `timeout`. After `timeout` the quote can still be accepted: call `confirm()` again, or read `GET /trades`. |
 | `leg_live` | Quote again, or call `drop_quote(rfq, leg_id=err.leg_id)`. |
 | `quote_format_outdated` | Update the SDK. |
 | `pq_signature_required` | Pass `pq_key_file=` and bind the key with `bind_pq_key()`. |

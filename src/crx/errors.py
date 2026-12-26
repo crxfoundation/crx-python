@@ -253,13 +253,13 @@ class SendUnknown(CrxError):
 
 
 class QuoteLost(CrxError):
-    """The maker quote opened no trade. ``reason`` is one of:
+    """The maker quote was not accepted, or the wait ended first. ``reason`` is one of:
 
     - ``another_maker``: the taker accepted another quote.
     - ``expired``: the RFQ or the quote ended with no accept.
     - ``cancelled``: the RFQ was cancelled.
     - ``dropped``: the seat dropped the leg, a later quote replaced it, or the gateway restarted.
-    - ``timeout``: the wait ended with no accept. The RFQ can still take one.
+    - ``timeout``: not decided when the wait ended. Call ``confirm()`` again, or read ``GET /trades``.
     """
 
     code = "quote_lost"
@@ -309,7 +309,8 @@ class UnknownOrEnded(CrxError):
 
 
 class TradeUnknown(CrxError):
-    """The trade may be on the chain. Do not trade again. Read ``positions()`` after the time in the message."""
+    """The trade may be on the chain. Do not trade again. Read ``trades()``, or ``positions()`` after the time in the
+    message."""
     code = "trade_unknown"
 
 
@@ -319,7 +320,7 @@ class DepositFailed(CrxError):
 
 
 class TradeInFlight(CrxError):
-    """A trade of the seat is still opening. Withdraw again once it is ``open`` or ``refused``."""
+    """A trade of the seat is still opening. Accept or withdraw again once it is ``open`` or ``refused``."""
     code = "trade_in_flight"
 
 

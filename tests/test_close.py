@@ -265,3 +265,55 @@ def test_close_trade_signs_the_gateways_plain_close_and_reads_closed(session, tm
         assert sent["/rfqs"]["position_id"] == data["open"]["sent"]["position_id"]
         assert sent[f"/rfqs/{AG_RFQ}/accept"] == data["accept"]["sent"]
         assert sent[f"/rfqs/{AG_RFQ}/close/sign"] == data["sign"]["exiting"]["sent"]
+
+
+NONE_HELD = {"status": None, "item": None, "tx": None}
+ROUND_ENDS = [  # the ended round's view, its events on GET /trades, the close's status
+    ("expired", [], "pending"),
+    ("expired", [("rfq.expired", {"rfq_id": AG_RFQ})], "refused"),
+    ("expired", [("rfq.expired", {"rfq_id": RFQ})], "pending"),
+    ("cancelled", [("rfq.cancelled", {"rfq_id": AG_RFQ})], "pending"),
+    ("expired", [("trade.closed", {"rfq_id": AG_RFQ, "trade_id": AG_TRADE, "ended": True})], "closed"),
+    ("expired", [("rfq.expired", {"rfq_id": AG_RFQ}), ("trade.novated", {"close_rfq_id": AG_RFQ})], "closed"),
+    ("expired", [("trade.closed_out", {"close_rfq_id": AG_RFQ})], "refused"),
+    ((403, {"code": "forbidden", "error": "no"}), [], "pending"),  # the reads of the round are refused
+]
+
+
+def test_a_signed_close_on_an_ended_round_reads_refused_only_after_the_tape_says_so(session, tmp_path):
+    """The post of the signature gets an answer, or none before the form ends. Both seats read the same."""
+    for n, (status, events, out) in enumerate(ROUND_ENDS):
+        for answered in (True, False):
+            for key in (INCOMING, EXITING):
+                clock = Clock(AG_T0)
+                c = client(session, tmp_path / f"{n}{answered}", key, clock, core=AG_CORE)
+                counterparty_routes(session)
+                head = AG["tape_remaining"][:-2]  # up to the award
+                signed = []
+
+                def sign(req, signed=signed):
+                    signed.append(req["body"]["sig"])
+                    return AG["sign"]["remaining"]["body"] if answered else (503, {"code": "upstream", "error": "down"})
+
+                def trades(req, signed=signed):
+                    rows = head + [{"type": kind, "seq": head[-1]["seq"] + 1 + i, "data": d}
+                                   for i, (kind, d) in enumerate(events) if signed]
+                    return tape_route(rows)(req)
+                session.routes[("POST", f"/rfqs/{AG_RFQ}/close/sign")] = sign
+                session.routes[("GET", "/trades")] = trades
+                session.routes[("GET", f"/rfqs/{AG_RFQ}/close/arm-tx")] = (
+                    NONE_HELD if n % 2 else (404, {"code": "unknown_rfq", "error": "no such round"}))
+                views = iter(AG["views_exiting"])
+                session.routes[("GET", f"/rfqs/{AG_RFQ}")] = lambda req, signed=signed, views=views: (
+                    (status if isinstance(status, tuple) else {"status": status}) if signed else next(views, AG["views_exiting"][-1]))
+                if key is INCOMING:
+                    got = c.answer_close(next(iter(c.close_requests(wait=0))), "156.5", wait=150,
+                                         client_quote_id="rt-answer-1")
+                else:
+                    session.routes.update({
+                        ("GET", "/positions"): AG["positions"]["exiting"],
+                        ("POST", "/rfqs"): AG["open"]["body"],
+                        ("POST", f"/rfqs/{AG_RFQ}/accept"): AG["accept"]["body"],
+                        ("GET", f"/rfqs/{AG_RFQ}/close"): AG["template"]["exiting"]})
+                    got = c.close_trade(AG_TRADE, wait=75)
+                assert (got.status, got.final) == (out, out == "closed"), (n, answered, key["address"])
