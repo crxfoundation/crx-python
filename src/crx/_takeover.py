@@ -18,7 +18,8 @@ from eth_utils import keccak
 from . import _eip712 as e7
 from . import _maker
 from .errors import (
-    BadAnswer, BadRequest, CrxError, NetworkError, QuoteLost, RateLimited, RefusedToSign, ServerError, clean,
+    BadAnswer, BadRequest, CrxError, NetworkError, QuoteLost, RateLimited, RefusedToSign, ServerError,
+    TradeUnknown, clean,
 )
 from .signer import sign_typed
 
@@ -410,6 +411,9 @@ def sign_award(client: "Client", rfq_id: Any, *, bid: Bid, max_notional: Any, te
 
     A form that differs in one word, any other form and a signer failure are declined: RefusedToSign
     names the word and ``details['declined']``. ``template`` defaults to a read of the round.
+
+    A 5xx, a ``mark_unavailable`` or an unreadable answer to the signature sends it again. A later refusal then
+    raises TradeUnknown and declines nothing: the takeover can still take effect.
     """
     client._need_seat()
     rid = _rid(rfq_id)
@@ -434,18 +438,25 @@ def sign_award(client: "Client", rfq_id: Any, *, bid: Bid, max_notional: Any, te
         raise RefusedToSign(f"refused to sign the {kind} form: {word}: {why}; "
                             + ("the award is declined" if declined else "the decline failed"),
                             details={"rfq_id": rid, "word": word, "declined": declined}) from None
+    held = False
     for i in range(SIGN_TRIES):
         try:
             # This loop sends the repeats: each post goes once on a 503 service_restarting.
             out = client._gw.request("POST", f"/rfqs/{rid}/close/sign", body={"sig": sig}, timeout=HTTP_TIMEOUT_S,
                                      resend=False)
-        except TRANSIENT as e:
-            if i + 1 == SIGN_TRIES:
-                raise
-            log.info("takeover %s: the signature post failed (%s); sending it again", rid, e.code)
-            client._sleep(poll)
-            continue
         except CrxError as e:
+            soft = (isinstance(e, (*TRANSIENT, BadAnswer)) or (e.status or 0) >= 500
+                    or e.gateway_code == "mark_unavailable")
+            held = held or (soft and not isinstance(e, RateLimited))
+            if soft and i + 1 < SIGN_TRIES:
+                log.info("takeover %s: the signature post failed (%s); sending it again", rid, e.code)
+                client._sleep(poll)
+                continue
+            if isinstance(e, TRANSIENT):
+                raise
+            if held:  # an earlier post can hold the signature: no decline, and no refusal
+                raise TradeUnknown("the answer to the signed takeover does not name its result; it can still take "
+                                   "effect. Read trades() before another bid", details={"rfq_id": rid}) from e
             e.details = {**e.details, "declined": _decline_quietly(client, bid)}
             raise
         state = _text(out.get("state"))
