@@ -313,7 +313,7 @@ def _post_sign(c: "Client", rfq_id: str, sig: str, due: str, until: float) -> bo
     """Post a signature. After a transient error, a 5xx, ``mark_unavailable`` or an answer that cannot be read, post
     it again while the round still waits for this seat's form (round status ``due``) and ``until`` has not passed:
     a repeat of the same signature is safe. Any other refusal of the first post raises. A refused repeat returns
-    True: the first post can hold the signature, so the round decides. Return False when ``until`` passed with
+    True: the close can still take effect, so the round decides. Return False when ``until`` passed with
     no answer. Each post goes once on a 503 ``service_restarting``: this loop sends the repeats."""
     path = f"/rfqs/{rfq_id}/close/sign"
     first = True
