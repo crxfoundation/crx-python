@@ -581,7 +581,8 @@ class Close:
         rate: The close rate.
         status: ``sending`` while CRX sends the transaction, ``pending`` until the hourly check counts it or
             while the round is not decided, ``closed``, or ``refused``. ``unsigned`` from ``answer_close()`` when the
-            gateway took no signature before the wait ended.
+            gateway took no signature before the wait ended. To follow a ``pending`` close, read ``trades()``
+            for its ``trade.closed``, ``trade.novated`` or ``trade.closed_out``.
         item: The chain's id of the signed close.
         tx: The transaction hash once it lands.
         final: True once the close is final.

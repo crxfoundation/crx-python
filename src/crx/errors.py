@@ -155,7 +155,8 @@ class RfqCancelled(NoQuotes):
 
 
 class Declined(CrxError):
-    """The gateway declined the accept before it reserved anything. No trade opened. Request a new quote."""
+    """The gateway declined the accept before it reserved anything. No trade opened, except after a
+    signed accept with a 5xx answer: that trade may still open. Else request a new quote."""
     code = "declined"
 
 
@@ -165,7 +166,8 @@ class RateOutOfBand(Declined):
 
 
 class MarkUnavailable(Declined):
-    """No market price is available to check the rate or to price free collateral. Nothing was signed."""
+    """No market price is available to check the rate or to price free collateral. After a signed accept
+    the trade may still open."""
     code = "mark_unavailable"
 
 
