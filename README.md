@@ -209,11 +209,11 @@ Every error is a `crx.CrxError`. Branch on `.code`. Show `str(e)`: on a gateway 
 | `below_min`, `above_max` | Change the notional. From `withdraw()` with no amount, free collateral is under 1 USDC. |
 | `insufficient_collateral` | Deposit more, or withdraw at most `details["free"]` when `withdraw()` raised it. |
 | `no_quotes`, `rfq_cancelled`, `quote_expired`, `quote_rejected`, `quote_not_yours`, `rate_out_of_band` | Request a new quote. `rfq_cancelled.reason` names why. |
-| `mark_unavailable` | From `accept()`: call it again with the same quote until the trade reads `open` or `refused`, then request a new quote. From `withdraw()`: call it again later. |
-| `service_unavailable` | From `accept()`: the trade may still open. Call it again with the same quote until the trade reads `open` or `refused`, before you accept another quote. Else call again later. |
+| `mark_unavailable` | From `accept()`, after a signed accept: call it again with the same quote until the trade reads `open` or `refused`, then request a new quote. From `withdraw()`: call it again later. |
+| `service_unavailable` | From `accept()`, after a signed accept: the trade may still open. Call it again with the same quote until the trade reads `open` or `refused`, before you accept another quote. Else call again later. |
 | `own_round_open` | Wait until the seat's last round closes. |
 | `quote_dropped` | Pass `.best`, the best live quote on the same RFQ, to `accept()` when it is not `None`. |
-| `trade_unknown` | Do not trade again. Read `positions()` after the time the message names. |
+| `trade_unknown` | Do not trade again. `accept()` with the first quote reads its trade and signs nothing. After a restart, read `trades()` or `positions()` after the time the message names, 120 s after the RFQ's `quote_expiry_max`. |
 | `earlier_outcome` | Read the earlier call's answer in `details`, then call again. |
 | `quote_lost`, `quote_window_closed`, `leg_id_taken` | Quote again, or quote the next RFQ. `quote_lost.reason` is `another_maker`, `expired`, `cancelled`, `dropped` or `timeout`. |
 | `leg_live` | Quote again, or call `drop_quote(rfq, leg_id=err.leg_id)`. |

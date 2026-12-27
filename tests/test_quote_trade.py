@@ -242,6 +242,7 @@ def refuse_signed_accept(session, venue, status, code):
 
 REFUSED_AFTER_SIGN = [  # status, code, error, words, details: refusals of the signed accept
     (409, "round_closed", crx.QuoteExpired, "not opened", {"trade_template": "?"}),
+    (409, "conflict", crx.TradeUnknown, "may still open", {"rfq_id": RFQ}),  # the round can hold this accept
     (422, "insufficient_collateral", crx.TradeUnknown, "may still open", {"rfq_id": RFQ}),  # the trade is unknown
     (409, "trade_stale", crx.TradeUnknown, "may still open", {"rfq_id": RFQ}),  # its fresh template cannot be read
 ]
@@ -256,7 +257,25 @@ def test_refusal_after_the_trade_is_signed(make_client, venue, session, clock):
         with pytest.raises(err) as ei:
             c.trade(c.quote("USD/MXN", "buy", 25_000, settles=WEEK))
         assert words in str(ei.value) and ei.value.details == details, code
+        assert (RFQ in c._accepts) == (err is crx.TradeUnknown), code  # kept: GET /trades decides it
         assert len(accepts(session)) == before + 1 and sent_nothing(session), code
+    # A 409 conflict to the unsigned template request: the round holds an accept already. Nothing is signed.
+    refuse_signed_accept(session, venue, 409, "conflict")
+    signed, c = len(signed_posts(session)), make_client(clock=clock)
+    q = c.quote("USD/MXN", "buy", 25_000, settles=WEEK)
+    with pytest.raises(crx.TradeUnknown, match="holds an accept"):
+        c.trade(dataclasses.replace(q, raw={**q.raw, "trade_template": None}))
+    assert RFQ in c._accepts and len(signed_posts(session)) == signed
+    # A stale signed accept holds nothing. Its template is under the nonce floor, and the unsigned request for the
+    # next one is refused: nothing is kept.
+    venue.reset()
+    session.routes[("POST", f"/rfqs/{RFQ}/accept")] = lambda req: (
+        (409, {"code": "trade_stale", "details": {"trade_template": venue.draft, "quote_id": QID}})
+        if "sig" in req["body"] else (503, {"code": "service_unavailable", "error": "unavailable"}))
+    before, c = len(accepts(session)), make_client(clock=clock)
+    with pytest.raises(crx.ServiceUnavailable, match="not opened"):
+        c.trade(c.quote("USD/MXN", "buy", 25_000, settles=WEEK))
+    assert RFQ not in c._accepts and ["sig" in b for b in accepts(session)[before:]] == [True, False]
 
 
 def put(path, value):

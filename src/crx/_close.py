@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, Iterator
 from eth_utils import keccak
 
 from . import _eip712 as e7
-from ._maker import PAGE, TRANSIENT, _page, _plain, _rate, _slash, _word, rfq_of
+from ._maker import PAGE, TRANSIENT, RoundTape, _page, _plain, _rate, _slash, _word, rfq_of
 from .errors import (
     BadAnswer, BadRequest, CrxError, NetworkError, NoQuotes, QuoteExpired, RefusedToSign, ServerError, clean,
 )
@@ -310,23 +310,30 @@ def _post_quote(c: "Client", rfq_id: str, path: str, body: dict, quote_id: str, 
 
 
 def _post_sign(c: "Client", rfq_id: str, sig: str, due: str, until: float) -> bool:
-    """Post a signature. After a transient error, post it again while the round still waits for this seat's
-    form (round status ``due``) and ``until`` has not passed: a repeat of the same signature is safe. A
-    refusal raises. Return False when ``until`` passed with no answer. Each post goes once on a 503
-    ``service_restarting``: this loop sends the repeats."""
+    """Post a signature. After a transient error, a 5xx, ``mark_unavailable`` or an answer that cannot be read, post
+    it again while the round still waits for this seat's form (round status ``due``) and ``until`` has not passed:
+    a repeat of the same signature is safe. Any other refusal of the first post raises. A refused repeat returns
+    True: the first post can hold the signature, so the round decides. Return False when ``until`` passed with
+    no answer. Each post goes once on a 503 ``service_restarting``: this loop sends the repeats."""
     path = f"/rfqs/{rfq_id}/close/sign"
     first = True
     while True:
         if not first and c._clock() >= until:
             log.info("POST %s: the form's window ended; the round's status decides", path)
             return False
-        first = False
         try:
             c._gw.request("POST", path, body={"sig": sig}, resend=False)
             return True
-        except TRANSIENT as e:
-            _backoff(c, e, 1.0, f"POST {path}", until)
-        view = _soft(c, 1.0, f"/rfqs/{rfq_id}", until)
+        except CrxError as e:
+            if isinstance(e, (*TRANSIENT, BadAnswer)) or (e.status or 0) >= 500 or e.gateway_code == "mark_unavailable":
+                _backoff(c, e, 1.0, f"POST {path}", until)
+            elif first:
+                raise
+            else:
+                log.info("POST %s: %s on a repeat; the round decides", path, e.code)
+                return True
+        first = False
+        view = _look(c, 1.0, rfq_id, until)
         if view is not None and view.get("status") != due:
             return True
 
@@ -354,11 +361,12 @@ def _soft(c: "Client", poll: float, path: str, until: float | None = None) -> di
         return None
 
 
-def _moved_on(c: "Client", rfq_id: str, end: float, due: str = "signing") -> bool:
-    """Return False only when one read shows the round still waiting for this form, or ended: no signature
-    landed. A read that fails leaves it to the landing wait."""
-    view = _soft(c, 1.0, f"/rfqs/{rfq_id}", end)
-    return view is None or view.get("status") not in (due, *ENDED)
+def _moved_on(c: "Client", rfq_id: str, end: float) -> bool:
+    """Return False only when one read shows the round still ``signing``: it holds no first signature. A round
+    that ended can hold the signature, so ``GET /trades`` decides it. A read that fails leaves it to the
+    landing wait."""
+    view = _look(c, 1.0, rfq_id, end)
+    return view is None or view.get("status") != "signing"
 
 
 def _template(c: "Client", rfq_id: str, until: float) -> dict:
@@ -404,21 +412,27 @@ def _await_status(c: "Client", rfq_id: str, want: tuple, end: float, poll: float
 
 
 def _arm(c: "Client", rfq_id: str, end: float, poll: float) -> dict:
-    """Poll the item's status until it is ``closed`` and final, or ``refused``, or until ``end``. A round
-    that ended with nothing sent reads ``refused``; a close not final by ``end`` reads ``pending``."""
+    """Poll the item's status until it is ``closed`` and final, or ``refused``, or until ``end``. When the round
+    ended with no item, ``GET /trades`` says ``closed`` or ``refused``. A close not final by ``end``, or a round
+    not decided by then, reads ``pending``."""
     last: dict = {}
+    tape = RoundTape(c, 0, lambda kind, d: _close_word(rfq_id, kind, d))
     while True:
-        a = _soft(c, poll, f"/rfqs/{rfq_id}/close/arm-tx", end)
+        a = _item(c, poll, rfq_id, end)
         if a is not None:
             last = a
             if a.get("status") == "refused" or (a.get("status") == "closed" and a.get("final") is True):
                 return a
             if a.get("status") is None:
-                view = _soft(c, poll, f"/rfqs/{rfq_id}", end)
+                view = _look(c, poll, rfq_id, end)
                 if view is not None and view.get("status") in ENDED:
-                    return dict(a, status="refused")
+                    said = tape.read(end)
+                    if said == "won":
+                        return dict(a, status="closed", final=True)
+                    if said == "lost":
+                        return dict(a, status="refused")
         if c._clock() >= end:
-            return dict(last, status="pending") if last.get("status") == "closed" else last
+            return dict(last, status="pending") if last.get("status") in (None, "closed") else last
         if a is not None:
             c._sleep(poll)
 
@@ -479,10 +493,8 @@ def close_trade(c: "Client", trade_id: Any, to: Any, wait: float, poll: float = 
                              notional_e6=notional_e6, settlement_ms=settlement_ms, now=c._clock(), entry=entry,
                              to=None if to is None else incoming)
         sig = sign_form(c, t, "AllocationConsent", consent_message(w, t["commitment"], t["item"]["salt"]))
-        until = min(end, _w("uint64", w["deadline"]))
-        if not _post_sign(c, rfq_id, sig, "consenting", until) and not _moved_on(c, rfq_id, end, "consenting"):
-            return Close(trade_id=tid, rfq_id=rfq_id, to=str(t["item"].get("incoming", "")).lower(), rate=rate,
-                         status="unsigned", item=None, tx=None, raw=t, counterparty=t.get("path") == "close")
+        # With no answer the round can hold both signatures and still read consenting: the close can still land.
+        _post_sign(c, rfq_id, sig, "consenting", min(end, _w("uint64", w["deadline"])))
     a = _arm(c, rfq_id, end, poll)
     item = t.get("item") if isinstance(t.get("item"), dict) else {}
     return Close(
@@ -568,31 +580,51 @@ def _decline(c: "Client", rfq_id: str, quote_id: str, digest: Any, until: float)
         log.info("close decline on rfq %s: %s", rfq_id, e.code)
 
 
+def _look(c: "Client", poll: float, rfq_id: str, until: float) -> dict | None:
+    """Read the round after this seat signed. No refusal of the read raises: pause and return None."""
+    try:
+        return _soft(c, poll, f"/rfqs/{rfq_id}", until)
+    except CrxError as e:
+        _backoff(c, e, poll, f"GET /rfqs/{rfq_id}", until)
+        return None
+
+
+def _item(c: "Client", poll: float, rfq_id: str, end: float) -> dict | None:
+    """Read the close item's status after this seat signed. A refusal reads as no item. On a transient error,
+    pause and return None."""
+    try:
+        return _soft(c, poll, f"/rfqs/{rfq_id}/close/arm-tx", end)
+    except CrxError as e:
+        log.info("GET /rfqs/%s/close/arm-tx: %s; read as no item", rfq_id, e.code)
+        return {}
+
+
+def _close_word(rfq_id: str, kind: Any, d: dict) -> str | None:
+    """Return what one tape event says of the close round, for ``RoundTape``. ``rfq.expired`` and
+    ``rfq.cancelled`` decide nothing: the signed close can still land."""
+    row = {"data": d}
+    if (kind == "trade.closed" and _of(row, rfq_id) and d.get("continues") is not True) or (
+            kind == "trade.novated" and _of(row, rfq_id, "close_rfq_id")):
+        return "won"
+    return "lost" if kind == "trade.closed_out" and _of(row, rfq_id, "close_rfq_id") else None
+
+
 def _landed(c: "Client", rfq_id: str, cursor: int, end: float, poll: float) -> str:
     """Wait for a close with the counterparty to land. Return ``closed``, ``refused``, or ``pending`` when
     ``end`` passes.
 
-    A close reads ``closed`` once the tape shows the round's ``trade.closed`` with ``ended``, or once its status
-    is ``closed`` and final.
+    ``GET /trades``, read to its last page, decides: ``trade.closed`` closes and ``trade.closed_out``
+    refuses. So does the item's status once it is ``refused``, or ``closed`` and final. ``rfq.expired`` and a view
+    that reads ended decide nothing.
     """
+    tape = RoundTape(c, cursor, lambda kind, d: _close_word(rfq_id, kind, d))
     while True:
-        try:
-            rows, cursor = _tape(c, cursor)
-        except TRANSIENT as e:
-            if c._clock() >= end:
-                return "pending"
-            _backoff(c, e, poll, "close round tape", end)
-            continue
-        for r in rows:
-            if r.get("type") == "trade.closed" and _of(r, rfq_id) and r["data"].get("ended") is True:
-                return "closed"
-            if r.get("type") == "trade.closed_out" and _of(r, rfq_id, "close_rfq_id"):
-                return "refused"
-        view = _soft(c, poll, f"/rfqs/{rfq_id}", end)
-        if view is not None and view.get("status") in ENDED:
-            return "refused"
-        if view is not None and view.get("status") == "armed":
-            a = _soft(c, poll, f"/rfqs/{rfq_id}/close/arm-tx", end) or {}
+        view = _look(c, poll, rfq_id, end)
+        said = tape.read(end)
+        if said is not None:
+            return "closed" if said == "won" else "refused"
+        if view is not None and view.get("status") in ("armed", "settled", *ENDED):
+            a = _item(c, poll, rfq_id, end) or {}
             if a.get("status") == "refused":
                 return "refused"
             if a.get("status") == "closed" and a.get("final") is True:

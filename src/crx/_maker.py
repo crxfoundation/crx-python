@@ -27,6 +27,10 @@ if TYPE_CHECKING:
 log = logging.getLogger("crx")
 
 PAGE = 1000  # the gateway's cap on /trades rows per page
+TAPE_BURST = 40  # pages one tape read sends back to back; the gateway's default read burst is 60
+TAPE_GAP = 0.25  # seconds before each later page: 4 a second, under the default read rate of 5 a second
+TAPE_WAITS = 5  # rate-limit waits one tape read takes before it raises
+TAPE_WAIT_MAX = 30.0  # longest Retry-After, in seconds, a tape read waits
 U64_MAX = 2**64 - 1
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 MS = timedelta(milliseconds=1)
@@ -136,14 +140,75 @@ class Keepalive:
                 log.info("keepalive: GET /trades failed (%s)", getattr(e, "code", type(e).__name__))
 
 
-def _page(c: "Client", cursor: int) -> tuple[list, int]:
-    page = c._gw.request("GET", "/trades", query={"after": cursor, "limit": PAGE})
+class Pace:
+    """The pace of one read of the ``/trades`` tape. The first ``TAPE_BURST`` pages go back to back and each
+    later page waits ``TAPE_GAP`` s, so a long tape stays under the read limit. A 429 waits its Retry-After
+    (at least 1 s) and reads the same page again, at most ``TAPE_WAITS`` times a read; a wait longer than
+    ``TAPE_WAIT_MAX`` s, one that ends after ``until`` on the client clock, or one after ``stop`` is set, raises."""
+
+    def __init__(self, c: "Client", until: float | None = None, stop: Any = None):
+        self.c, self.until, self.stop, self.pages, self.waits = c, until, stop, 0, 0
+
+    def get(self, after: int) -> dict:
+        if self.pages >= TAPE_BURST:
+            self.c._sleep(TAPE_GAP)
+        self.pages += 1
+        while True:
+            try:
+                return self.c._gw.request("GET", "/trades", query={"after": after, "limit": PAGE})
+            except RateLimited as e:
+                pause = max(e.retry_after or 1.0, 1.0)
+                if (self.waits >= TAPE_WAITS or pause > TAPE_WAIT_MAX or
+                        (self.until is not None and self.c._clock() + pause > self.until) or
+                        (self.stop is not None and self.stop.is_set())):
+                    raise
+                self.waits += 1
+                log.info("GET /trades: rate limited; reading the page after %s again in %g s", after, pause)
+                self.c._sleep(pause)
+
+
+def _page(c: "Client", cursor: int, pace: Pace | None = None) -> tuple[list, int]:
+    page = (pace or Pace(c)).get(cursor)
     rows, seq = page.get("trades"), page.get("seq")
     if not isinstance(rows, list) or not isinstance(seq, int) or isinstance(seq, bool):
         raise BadAnswer("/trades sent a page this SDK cannot read")
     if len(rows) >= PAGE and seq <= cursor:
         raise BadAnswer("/trades did not advance its seq")
     return rows, max(cursor, seq)
+
+
+class RoundTape:
+    """What ``GET /trades`` says of one round. A view that reads ended does not prove how the round ended.
+
+    ``says(kind, data)`` names one event of the tape: ``won``, ``lost``, ``cancelled`` or None. The strongest
+    word stands: ``won``, then ``lost``, then ``cancelled``."""
+
+    RANK = (None, "cancelled", "lost", "won")
+
+    def __init__(self, c: "Client", after: int, says: Any):
+        self.c, self.seq, self.says = c, after, says
+        self.said: str | None = None
+
+    def read(self, until: float | None) -> str | None:
+        """Read to the last page. Return the word, or None when no event names one. A read that stops before the
+        last page returns ``won`` or None. A restored tape is read once from the start."""
+        pace, restored = Pace(self.c, until), False
+        while True:
+            try:
+                rows, seq = _page(self.c, self.seq, pace)
+            except CrxError as e:
+                if self.seq and not restored and e.status == 409 and e.details.get("field") == "after":
+                    restored, self.seq, self.said = True, 0, None
+                    continue
+                log.info("GET /trades: %s; the round is not decided", e.code)
+                return "won" if self.said == "won" else None
+            for row in rows:
+                d = row.get("data") if isinstance(row, dict) else None
+                if isinstance(d, dict):
+                    self.said = max(self.said, self.says(row.get("type"), d), key=self.RANK.index)
+            self.seq = seq
+            if len(rows) < PAGE:
+                return self.said
 
 
 def _opened(rows: list) -> Iterator[Rfq]:

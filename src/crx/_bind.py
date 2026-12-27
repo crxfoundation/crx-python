@@ -22,9 +22,10 @@ QUOTE_WINDOW = 630  # seconds: the chain takes a quote end at most 600 s ahead, 
 NONCE_AHEAD_MS = 86_400_000  # the gateway's limit: ownNonce at most 24 h ahead of now
 NEW_QUOTE = "not opened; request a new quote"
 MAX_POSTS = 3  # accept bodies per trade, each posted once
-# Accept refusals that reserve nothing and send nothing, even after a signed post.
+# Accept refusals that raise as received. After a signed post, a 5xx, mark_unavailable or service_unavailable can
+# still leave the round standing (``after_sig``); the others hold nothing.
 NOTHING_SENT = (QuoteExpired, OwnRoundOpen, QuoteNotYours, RateLimited, Declined, ServiceUnavailable)
-# Declines sent before the accept reserves anything, whatever the HTTP status.
+# Declines that raise with their own code, whatever the HTTP status. The same after_sig rule holds.
 DECLINES = ("rate_out_of_band", "mark_unavailable", "position_matured")
 # The service takes no new trade. After a signed post, an accept that it holds can still open.
 UNAVAILABLE = ("service_unavailable",)
@@ -37,8 +38,8 @@ def utc(ts: float) -> str:
 
 
 def read_later(end: int) -> str:
-    """Return the hint to read positions() after the quote end, past which no trade opens."""
-    return f"do not trade again; read positions() after {utc(end + 120)}"
+    """Return the hint to read the trade after the quote end, past which no trade opens."""
+    return f"do not trade again; read GET /trades or positions() after {utc(end + 120)}"
 
 
 def status_code(r: Any) -> tuple[int, str]:
@@ -265,18 +266,19 @@ class Binder:
 
         Return (the 200 answer, the signed template, the answer time). The answer is ``{}`` when a signed
         post gets no answer: the gateway may hold the signature, so the trade status decides. A NOTHING_SENT
-        refusal raises as received, with ``after_sig`` set. Any other failure after a signature, or a 200 to
-        the unsigned post, raises TradeUnknown: the trade can still open."""
+        refusal raises as received, with ``after_sig`` set. Any other failure after a signature, and a 409
+        ``conflict`` or a 200 to the unsigned post, raises TradeUnknown: the trade can still open."""
         until = self.until(closes_at_ms)
-        posts, signed = 0, None
+        posts, signed, sent_sig = 0, None, False
         try:
             ask_for = t is None
             while True:
                 if ask_for:
+                    sent_sig = False
                     r = self.post_accept(rfq_id, {"quote_id": quote_id})
                     posts += 1
-                    if r is not None and r.status_code == 200:
-                        # A 200 here is an accept the gateway already holds, and that trade can still open.
+                    if status_code(r)[0] == 200 or status_code(r) == (409, "conflict"):
+                        # The round already holds an accept, and that trade can still open.
                         raise TradeUnknown("the gateway holds an accept on this RFQ already; the trade may still "
                                            "open; " + read_later(ask["quote_expiry_max"]), details={"rfq_id": rfq_id})
                     fresh = stale_template(r, quote_id)
@@ -287,7 +289,7 @@ class Binder:
                     ask_for = True
                     continue
                 sig = self.sign_template(t, ask)
-                signed = t
+                signed, sent_sig = t, True
                 try:
                     r = self.post_accept(rfq_id, {"quote_id": quote_id, "sig": sig})
                 except NetworkError:
@@ -301,12 +303,14 @@ class Binder:
                     return obj(r), t, self.now()
                 fresh = stale_template(r, quote_id)
                 if fresh is None:
+                    if status_code(r) == (409, "conflict"):  # the round holds an accept: GET /trades decides
+                        raise Gateway.error_of(r)
                     raise accept_refused(r)
                 if posts >= MAX_POSTS or self.now() >= until:
                     raise QuoteExpired(f"the trade template went stale; {NEW_QUOTE}", status=409, gateway_code=STALE)
                 t, ask_for = fresh, False
         except NOTHING_SENT as e:
-            e.after_sig = signed is not None  # after a signature, a 5xx answer can keep the round
+            e.after_sig = sent_sig  # the refused post held a signature: a 5xx answer can keep the round
             raise
         except Exception as e:  # noqa: BLE001 - once a Trade is signed, no failure may read as "nothing happened"
             if signed is None:
