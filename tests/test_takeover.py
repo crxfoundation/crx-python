@@ -295,12 +295,12 @@ def test_a_failed_decline_still_raises(client, session):
 
 
 def test_a_signature_that_can_be_held_is_neither_declined_nor_read_as_refused(client, session):
-    mark, down, conflict = [(s, {"code": c, "error": c}) for s, c in (
-        (503, "mark_unavailable"), (500, "internal"), (409, "conflict"))]
+    mark, down, limited, conflict = [(s, {"code": c, "error": c}) for s, c in (
+        (503, "mark_unavailable"), (500, "internal"), (429, "rate_limited"), (409, "conflict"))]
     ok = {"rfq_id": RFQ, "state": "armed"}
     for answers, code, posts, declines in (
         ([mark, ok], None, 2, 0), ([down, conflict], "trade_unknown", 2, 0), ([mark] * 3, "trade_unknown", 3, 0),
-        ([conflict], "conflict", 1, 1),
+        ([down, limited, limited], "trade_unknown", 3, 0), ([conflict], "conflict", 1, 1),
     ):
         session.calls.clear()
         g = Gate(session, form=failover_form(client.address))

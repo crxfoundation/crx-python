@@ -362,8 +362,8 @@ def _soft(c: "Client", poll: float, path: str, until: float | None = None) -> di
 
 
 def _moved_on(c: "Client", rfq_id: str, end: float) -> bool:
-    """Return False only when one read shows the round still ``signing``: it holds no first signature. A round
-    that ended can hold the signature, so ``GET /trades`` decides it. A read that fails leaves it to the
+    """Return False only when one read shows the round still ``signing``. For a round
+    that ended, ``GET /trades`` decides. A read that fails leaves it to the
     landing wait."""
     view = _look(c, 1.0, rfq_id, end)
     return view is None or view.get("status") != "signing"
@@ -493,7 +493,7 @@ def close_trade(c: "Client", trade_id: Any, to: Any, wait: float, poll: float = 
                              notional_e6=notional_e6, settlement_ms=settlement_ms, now=c._clock(), entry=entry,
                              to=None if to is None else incoming)
         sig = sign_form(c, t, "AllocationConsent", consent_message(w, t["commitment"], t["item"]["salt"]))
-        # With no answer the round can hold both signatures and still read consenting: the close can still land.
+        # With no answer the close can still land.
         _post_sign(c, rfq_id, sig, "consenting", min(end, _w("uint64", w["deadline"])))
     a = _arm(c, rfq_id, end, poll)
     item = t.get("item") if isinstance(t.get("item"), dict) else {}
