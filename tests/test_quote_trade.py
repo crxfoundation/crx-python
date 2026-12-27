@@ -274,6 +274,16 @@ def test_refusal_after_the_trade_is_signed(make_client, venue, session, clock):
     with pytest.raises(crx.TradeUnknown, match="holds an accept"):
         c.trade(dataclasses.replace(q, raw={**q.raw, "trade_template": None}))
     assert RFQ in c._accepts and len(signed_posts(session)) == signed
+    # A stale signed accept holds nothing. Its template is under the nonce floor, and the unsigned request for the
+    # next one is refused: nothing is kept.
+    venue.reset()
+    session.routes[("POST", f"/rfqs/{RFQ}/accept")] = lambda req: (
+        (409, {"code": "trade_stale", "details": {"trade_template": venue.draft, "quote_id": QID}})
+        if "sig" in req["body"] else (503, {"code": "service_unavailable", "error": "unavailable"}))
+    before, c = len(accepts(session)), make_client(clock=clock)
+    with pytest.raises(crx.ServiceUnavailable, match="not opened"):
+        c.trade(c.quote("USD/MXN", "buy", 25_000, settles=WEEK))
+    assert RFQ not in c._accepts and ["sig" in b for b in accepts(session)[before:]] == [True, False]
 
 
 def put(path, value):

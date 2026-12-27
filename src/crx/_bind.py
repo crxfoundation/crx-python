@@ -22,9 +22,10 @@ QUOTE_WINDOW = 630  # seconds: the chain takes a quote end at most 600 s ahead, 
 NONCE_AHEAD_MS = 86_400_000  # the gateway's limit: ownNonce at most 24 h ahead of now
 NEW_QUOTE = "not opened; request a new quote"
 MAX_POSTS = 3  # accept bodies per trade, each posted once
-# Accept refusals that reserve nothing and send nothing, even after a signed post.
+# Accept refusals that raise as received. After a signed post, a 5xx, mark_unavailable or service_unavailable can
+# still leave the round standing (``after_sig``); the others hold nothing.
 NOTHING_SENT = (QuoteExpired, OwnRoundOpen, QuoteNotYours, RateLimited, Declined, ServiceUnavailable)
-# Declines sent before the accept reserves anything, whatever the HTTP status.
+# Declines that raise with their own code, whatever the HTTP status. The same after_sig rule holds.
 DECLINES = ("rate_out_of_band", "mark_unavailable", "position_matured", "desk_limit_reached", "pair_limit_reached",
             "market_paused", "platform_paused", "trade_in_flight")
 # The service takes no new trade. After a signed post, an accept that it holds can still open.
@@ -269,11 +270,12 @@ class Binder:
         refusal and a decline of DECLINES raise as received. Any other failure after a signature, and a 409
         ``conflict`` or a 200 to the unsigned post, raises TradeUnknown: the trade can still open."""
         until = self.until(closes_at_ms)
-        posts, signed = 0, None
+        posts, signed, sent_sig = 0, None, False
         try:
             ask_for = t is None
             while True:
                 if ask_for:
+                    sent_sig = False
                     r = self.post_accept(rfq_id, {"quote_id": quote_id})
                     posts += 1
                     if status_code(r)[0] == 200 or status_code(r) == (409, "conflict"):
@@ -288,7 +290,7 @@ class Binder:
                     ask_for = True
                     continue
                 sig = self.sign_template(t, ask)
-                signed = t
+                signed, sent_sig = t, True
                 try:
                     r = self.post_accept(rfq_id, {"quote_id": quote_id, "sig": sig})
                 except NetworkError:
@@ -309,7 +311,7 @@ class Binder:
                     raise QuoteExpired(f"the trade template went stale; {NEW_QUOTE}", status=409, gateway_code=STALE)
                 t, ask_for = fresh, False
         except NOTHING_SENT as e:
-            e.after_sig = signed is not None  # after a signature, a 5xx answer can keep the round
+            e.after_sig = sent_sig  # the refused post held a signature: a 5xx answer can keep the round
             raise
         except Exception as e:  # noqa: BLE001 - once a Trade is signed, no failure may read as "nothing happened"
             if signed is None:

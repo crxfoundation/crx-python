@@ -270,7 +270,8 @@ def test_close_trade_signs_the_gateways_plain_close_and_reads_closed(session, tm
 NONE_HELD = {"status": None, "item": None, "tx": None}
 ROUND_ENDS = [  # the ended round's view, its events on GET /trades, the close's status
     ("expired", [], "pending"),
-    ("expired", [("rfq.expired", {"rfq_id": AG_RFQ})], "refused"),
+    ("expired", [("rfq.expired", {"rfq_id": AG_RFQ})], "pending"),  # the signed close can still land
+    ("consenting", [], "pending"),  # the round can hold both signatures
     ("expired", [("rfq.expired", {"rfq_id": RFQ})], "pending"),
     ("cancelled", [("rfq.cancelled", {"rfq_id": AG_RFQ})], "pending"),
     ("expired", [("trade.closed", {"rfq_id": AG_RFQ, "trade_id": AG_TRADE, "ended": True})], "closed"),

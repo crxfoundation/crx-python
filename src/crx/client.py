@@ -1066,7 +1066,8 @@ class Client:
                 raise
             except CrxError as e:
                 # After a signature, a 5xx answer proves no refusal: the round can stand, and its status decides.
-                if not (getattr(e, "after_sig", False) and (isinstance(e, MarkUnavailable) or (e.status or 0) >= 500)):
+                if not (getattr(e, "after_sig", False) and (
+                        isinstance(e, (MarkUnavailable, ServiceUnavailable)) or (e.status or 0) >= 500)):
                     self._accepts.pop(quote.rfq_id, None)  # refused before anything was reserved
                 raise
             rec.update(raw=t.raw, word=t.status, told=_answered(t.status), final=_final(view),

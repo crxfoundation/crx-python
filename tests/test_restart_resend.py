@@ -380,6 +380,8 @@ def test_a_post_that_answers_503_service_restarting_goes_again_and_a_refused_res
          lambda: _close._post_sign(c, LOOPED, "0x01", "signing", until), 2, True),
         ("close sign, then a refusal", f"/rfqs/{LOOPED}/close/sign#",
          lambda: _close._post_sign(c, LOOPED, "0x01", "signing", until), 2, True),
+        ("close sign, 503 mark_unavailable, then a refusal", f"/rfqs/{LOOPED}/close/sign%",
+         lambda: _close._post_sign(c, LOOPED, "0x01", "signing", until), 2, True),
         ("takeover sign", f"/rfqs/{tk.RFQ}/close/sign",
          lambda: tko.sign_award(c, tk.RFQ, bid=b, max_notional=tk.CAP), tko.SIGN_TRIES, STILL),
         ("close accept", f"/rfqs/{LOOPED}/accept", lambda: _close._accept_close(c, LOOPED, QID, until), 4, None),
@@ -389,9 +391,10 @@ def test_a_post_that_answers_503_service_restarting_goes_again_and_a_refused_res
          STILL),
     ]:
         sent.clear()
-        session.routes[("POST", path.rstrip("#!"))] = restarted if path[-1] not in "#!" else (
+        session.routes[("POST", path.rstrip("#!%"))] = restarted if path[-1] not in "#!%" else (
             lambda req: (sent.append(c._clock()), (409, {"code": "conflict"}))[1] if sent else
-            (restarted(req), (200, "?"))[path[-1] == "!"])
+            {"#": lambda a: a, "!": lambda a: (200, "?"),
+             "%": lambda a: (503, {"code": "mark_unavailable", "error": "no mark"})}[path[-1]](restarted(req)))
         until = c._clock() + 3
         assert (outcome(call), len(sent)) == (out, posts), name
         assert name in ("novation", "takeover sign") or max(sent) <= until, name
@@ -403,7 +406,7 @@ def test_a_post_that_answers_503_service_restarting_goes_again_and_a_refused_res
     assert (outcome(lambda: tko.bid(c, tk.RFQ, tk.RATE)), len(sent), max(sent) <= until) == (STILL, 4, True)
 
     # A session client: its sign-in meets the restart for 3 s, and the close signature's end is 0.5 s away.
-    # Nothing is posted, and the form reads as unsigned.
+    # Nothing is posted.
     clk = Clock(float(tk.T0))
     sc = make_client(clock=clk)
     sc._gw.login, sc._gw._mono, start = True, clk, clk()

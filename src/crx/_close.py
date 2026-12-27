@@ -324,11 +324,11 @@ def _post_quote(c: "Client", rfq_id: str, path: str, body: dict, quote_id: str, 
 
 
 def _post_sign(c: "Client", rfq_id: str, sig: str, due: str, until: float) -> bool:
-    """Post a signature. After a transient error or an answer that cannot be read, post it again while the round still waits for this seat's
-    form (round status ``due``) and ``until`` has not passed: a repeat of the same signature is safe. A
-    refusal of the first post raises. A refused repeat returns True: the first post can hold the signature, so
-    the round decides. Return False when ``until`` passed with no answer. Each post goes once on a 503
-    ``service_restarting``: this loop sends the repeats."""
+    """Post a signature. After a transient error, a 5xx, ``mark_unavailable`` or an answer that cannot be read, post
+    it again while the round still waits for this seat's form (round status ``due``) and ``until`` has not passed:
+    a repeat of the same signature is safe. Any other refusal of the first post raises. A refused repeat returns
+    True: the first post can hold the signature, so the round decides. Return False when ``until`` passed with
+    no answer. Each post goes once on a 503 ``service_restarting``: this loop sends the repeats."""
     path = f"/rfqs/{rfq_id}/close/sign"
     first = True
     while True:
@@ -338,13 +338,14 @@ def _post_sign(c: "Client", rfq_id: str, sig: str, due: str, until: float) -> bo
         try:
             c._gw.request("POST", path, body={"sig": sig}, resend=False)
             return True
-        except (*TRANSIENT, BadAnswer) as e:
-            _backoff(c, e, 1.0, f"POST {path}", until)
         except CrxError as e:
-            if first:
+            if isinstance(e, (*TRANSIENT, BadAnswer)) or (e.status or 0) >= 500 or e.gateway_code == "mark_unavailable":
+                _backoff(c, e, 1.0, f"POST {path}", until)
+            elif first:
                 raise
-            log.info("POST %s: %s on a repeat; the round decides", path, e.code)
-            return True
+            else:
+                log.info("POST %s: %s on a repeat; the round decides", path, e.code)
+                return True
         first = False
         view = _look(c, 1.0, rfq_id, until)
         if view is not None and view.get("status") != due:
@@ -393,12 +394,12 @@ def _item(c: "Client", poll: float, rfq_id: str, end: float) -> dict | None:
         return {}
 
 
-def _moved_on(c: "Client", rfq_id: str, end: float, due: str = "signing") -> bool:
-    """Return False only when one read shows the round still waiting for this form: no signature landed. A round
+def _moved_on(c: "Client", rfq_id: str, end: float) -> bool:
+    """Return False only when one read shows the round still ``signing``: it holds no first signature. A round
     that ended can hold the signature, so ``GET /trades`` decides it. A read that fails leaves it to the
     landing wait."""
     view = _look(c, 1.0, rfq_id, end)
-    return view is None or view.get("status") != due
+    return view is None or view.get("status") != "signing"
 
 
 def _template(c: "Client", rfq_id: str, until: float) -> dict:
@@ -529,10 +530,8 @@ def close_trade(c: "Client", trade_id: Any, to: Any, wait: float, poll: float = 
             pair=pair if e7.readable_consent(t.get("typed_data"), "AllocationConsent") else None,
             side=side, notional_e6=notional_e6, settlement=settlement_ms // 1000,
         ))
-        until = min(end, _w("uint64", w["deadline"]))
-        if not _post_sign(c, rfq_id, sig, "consenting", until) and not _moved_on(c, rfq_id, end, "consenting"):
-            return Close(trade_id=tid, rfq_id=rfq_id, to=str(t["item"].get("incoming", "")).lower(), rate=rate,
-                         status="unsigned", item=None, tx=None, raw=t, counterparty=t.get("path") == "close")
+        # With no answer the round can hold both signatures and still read consenting: the close can still land.
+        _post_sign(c, rfq_id, sig, "consenting", min(end, _w("uint64", w["deadline"])))
     a = _arm(c, rfq_id, end, poll)
     item = t.get("item") if isinstance(t.get("item"), dict) else {}
     return Close(
@@ -567,16 +566,13 @@ def _of(row: dict, rfq_id: str, key: str = "rfq_id") -> bool:
 
 
 def _close_word(rfq_id: str, kind: Any, d: dict) -> str | None:
-    """Return what one tape event says of the close round, for ``RoundTape``. ``rfq.cancelled`` decides nothing:
-    the signed close can still land."""
+    """Return what one tape event says of the close round, for ``RoundTape``. ``rfq.expired`` and
+    ``rfq.cancelled`` decide nothing: the signed close can still land."""
     row = {"data": d}
     if (kind == "trade.closed" and _of(row, rfq_id) and d.get("continues") is not True) or (
             kind == "trade.novated" and _of(row, rfq_id, "close_rfq_id")):
         return "won"
-    if (kind == "rfq.expired" and _of(row, rfq_id)) or (
-            kind == "trade.closed_out" and _of(row, rfq_id, "close_rfq_id")):
-        return "lost"
-    return None
+    return "lost" if kind == "trade.closed_out" and _of(row, rfq_id, "close_rfq_id") else None
 
 
 def _await_award(c: "Client", rfq_id: str, quote_id: str, cursor: int, end: float, poll: float) -> tuple[dict, int]:
@@ -636,9 +632,9 @@ def _landed(c: "Client", rfq_id: str, cursor: int, end: float, poll: float) -> s
     """Wait for a close with the counterparty to land. Return ``closed``, ``refused``, or ``pending`` when
     ``end`` passes.
 
-    ``GET /trades``, read to its last page, decides: ``trade.closed`` closes, ``rfq.expired`` and
-    ``trade.closed_out`` refuse. So does the item's status once it is ``refused``, or ``closed`` and final. A
-    view that reads ended decides nothing.
+    ``GET /trades``, read to its last page, decides: ``trade.closed`` closes and ``trade.closed_out``
+    refuses. So does the item's status once it is ``refused``, or ``closed`` and final. ``rfq.expired`` and a view
+    that reads ended decide nothing.
     """
     tape = RoundTape(c, cursor, lambda kind, d: _close_word(rfq_id, kind, d))
     while True:
