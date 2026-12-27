@@ -7,7 +7,7 @@ Trade FX forwards on CRX from Python.
 ## Install
 
 ```bash
-pip install "crx-python[pq] @ git+https://github.com/crxfoundation/crx-python@v0.6.3"
+pip install "crx-python[pq] @ git+https://github.com/crxfoundation/crx-python@v0.6.4"
 ```
 
 The `pq` extra installs cryptography 48 or later, for the post-quantum key.
@@ -226,7 +226,7 @@ The custodian must allow EIP-191 text signing. The client logs in with one signa
 An ML-DSA-65 (FIPS 204) key bound to the seat wallet adds a second signature to each sign-in. Install the SDK with the `pq` extra (cryptography 48 or later), make the key, then bind it once. Step-by-step upgrade of an existing client, error actions and rollback: [docs/upgrade-post-quantum.md](docs/upgrade-post-quantum.md).
 
 ```bash
-pip install "crx-python[pq] @ git+https://github.com/crxfoundation/crx-python@v0.6.3"
+pip install "crx-python[pq] @ git+https://github.com/crxfoundation/crx-python@v0.6.4"
 ```
 
 ```python
@@ -263,7 +263,7 @@ Quick Start, in Test mode:
 2. Install the SDK:
 
    ```bash
-   pip install "git+https://github.com/crxfoundation/crx-python@v0.6.3"
+   pip install "git+https://github.com/crxfoundation/crx-python@v0.6.4"
    ```
 
 3. Load the guardian wallet. Set the key from a file your firm controls: `export GUARDIAN_KEY="$(cat guardian.key)"`.
@@ -318,8 +318,8 @@ Every error is a `crx.CrxError`. Branch on `.code`. Show `str(e)`: on a gateway 
 | `below_min`, `above_max` | Change the notional. From `withdraw()` with no amount, free collateral is under 1 USDC. |
 | `insufficient_collateral` | Deposit more, or withdraw at most `details["free"]` when `withdraw()` raised it. |
 | `no_quotes`, `rfq_cancelled`, `quote_expired`, `quote_rejected`, `quote_not_yours`, `rate_out_of_band` | Request a new quote. `rfq_cancelled.reason` names why. |
-| `mark_unavailable` | Request a new quote, or call `withdraw()` again later. |
-| `service_unavailable` | Call again later, or request a new quote. |
+| `mark_unavailable` | From `accept()`: call it again with the same quote until the trade reads `open` or `refused`, then request a new quote. From `withdraw()`: call it again later. |
+| `service_unavailable` | From `accept()`: the trade may still open. Call it again with the same quote until the trade reads `open` or `refused`, before you accept another quote. Else call again later. |
 | `own_round_open` | Wait until the seat's last round closes. |
 | `quote_dropped` | Pass `.best`, the best live quote on the same RFQ, to `accept()` when it is not `None`. |
 | `trade_unknown` | Do not trade again. `accept()` with the first quote reads its trade and signs nothing. After a restart, read `trades()` or `positions()` after the time the message names, 120 s after the RFQ's `quote_expiry_max`. |

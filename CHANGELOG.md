@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.4
+
+- If the answer to a signed accept is missing or says the service is unavailable, the trade may still open. Wait for the result before you accept another quote. After a 503 `service_unavailable` on a signed accept, the package keeps the accept and still raises `ServiceUnavailable`. `accept()` with the same quote reads the trade and signs nothing. An `accept()` of another quote raises `trade_unknown` until the trade has its result. Before, the package dropped the accept and the message said that the trade was not opened. Any other 5xx answer to a signed accept keeps the accept too.
+- The install line names `@v0.6.4`. A client gets this change only when it installs this version.
+- No call, field or error code is added or removed, and no argument default changes.
+
 ## 0.6.3
 
 - After a 409 `conflict` on an accept, the package raises `trade_unknown` instead of `quote_expired`: the trade can be open. Call `accept()` again on the same quote with the same client. It reads the trade and signs nothing. Do not trade again while it reads `sending` or `pending`. After a restart, read `GET /trades` to its last page once the time that the error names has passed, 120 s after the RFQ's `quote_expiry_max`.

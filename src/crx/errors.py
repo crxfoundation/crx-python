@@ -222,7 +222,8 @@ class ServerError(CrxError):
 
 
 class ServiceUnavailable(ServerError):
-    """The service takes no new trade or withdraw now and reserved nothing. Call again later."""
+    """The service is unavailable. After a signed accept the trade may still open: call ``accept()`` again with
+    the same quote before you accept another quote. Else call again later."""
     code = "service_unavailable"
 
 
