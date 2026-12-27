@@ -266,7 +266,7 @@ class Binder:
         ``closes_at_ms``.
 
         Return (the 200 answer, the signed template, the answer time). The answer is ``{}`` when a signed
-        post gets no answer: the gateway may hold the signature, so the trade status decides. A NOTHING_SENT
+        post gets no answer: the trade can still open, so the trade status decides. A NOTHING_SENT
         refusal and a decline of DECLINES raise as received. Any other failure after a signature, and a 409
         ``conflict`` or a 200 to the unsigned post, raises TradeUnknown: the trade can still open."""
         until = self.until(closes_at_ms)

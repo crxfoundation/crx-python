@@ -463,7 +463,7 @@ def sign_award(client: "Client", rfq_id: Any, *, bid: Bid, max_notional: Any, te
                 continue
             if isinstance(e, TRANSIENT) and not (held and isinstance(e, RateLimited)):
                 raise
-            if held:  # an earlier post can hold the signature: no decline, and no refusal
+            if held:  # the takeover can still take effect: no decline, and no refusal
                 raise TradeUnknown("the answer to the signed takeover does not name its result; it can still take "
                                    "effect. Read trades() before another bid", details={"rfq_id": rid}) from e
             e.details = {**e.details, "declined": _decline_quietly(client, bid)}
