@@ -461,7 +461,7 @@ def sign_award(client: "Client", rfq_id: Any, *, bid: Bid, max_notional: Any, te
                 log.info("takeover %s: the signature post failed (%s); sending it again", rid, e.code)
                 client._sleep(poll)
                 continue
-            if isinstance(e, TRANSIENT):
+            if isinstance(e, TRANSIENT) and not (held and isinstance(e, RateLimited)):
                 raise
             if held:  # an earlier post can hold the signature: no decline, and no refusal
                 raise TradeUnknown("the answer to the signed takeover does not name its result; it can still take "
