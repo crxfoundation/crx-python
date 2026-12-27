@@ -26,7 +26,7 @@ MAX_POSTS = 3  # accept bodies per trade, each posted once
 NOTHING_SENT = (QuoteExpired, OwnRoundOpen, QuoteNotYours, RateLimited, Declined, ServiceUnavailable)
 # Declines sent before the accept reserves anything, whatever the HTTP status.
 DECLINES = ("rate_out_of_band", "mark_unavailable", "position_matured")
-# The service takes no new trade and reserves nothing.
+# The service takes no new trade. After a signed post, an accept that it holds can still open.
 UNAVAILABLE = ("service_unavailable",)
 TEMPLATE = "trade_template"
 STALE = "trade_stale"
@@ -72,8 +72,9 @@ def refused(r: Any) -> CrxError:
     return Gateway.error_of(r)
 
 
-def accept_refused(r: Any) -> CrxError:
-    """Map an accept refusal to its error. On quote_dropped, ``details['best']`` holds the best live quote."""
+def accept_refused(r: Any, signed_end: int | None = None) -> CrxError:
+    """Map an accept refusal to its error. On quote_dropped, ``details['best']`` holds the best live quote.
+    ``signed_end`` is the quote end of a signed post: after it, ``service_unavailable`` does not refuse the trade."""
     k = status_code(r)
     d = served(r)
     if k == (409, "quote_dropped"):
@@ -87,8 +88,10 @@ def accept_refused(r: Any) -> CrxError:
     if k == (409, "rejected"):
         return QuoteExpired(f"the accept was refused; {NEW_QUOTE}", status=409, gateway_code="rejected", details=d)
     if k[1] in UNAVAILABLE:
-        return ServiceUnavailable(f"service temporarily unavailable: the trade is {NEW_QUOTE}", status=k[0],
-                                  gateway_code=k[1], details=d)
+        what = f"the trade is {NEW_QUOTE}"
+        if signed_end is not None:
+            what = f"the trade may still open; {read_later(signed_end)}"
+        return ServiceUnavailable(f"service temporarily unavailable: {what}", status=k[0], gateway_code=k[1], details=d)
     return refused(r)
 
 
@@ -291,7 +294,7 @@ class Binder:
                     r = None
                 posts += 1
                 if status_code(r)[1] in DECLINES + UNAVAILABLE:
-                    raise accept_refused(r)
+                    raise accept_refused(r, ask["quote_expiry_max"])
                 if r is None or r.status_code >= 500:
                     return {}, t, self.now()
                 if r.status_code == 200:
@@ -303,7 +306,7 @@ class Binder:
                     raise QuoteExpired(f"the trade template went stale; {NEW_QUOTE}", status=409, gateway_code=STALE)
                 t, ask_for = fresh, False
         except NOTHING_SENT as e:
-            e.after_sig = signed is not None  # after a signature, mark_unavailable can keep the round
+            e.after_sig = signed is not None  # after a signature, a 5xx answer can keep the round
             raise
         except Exception as e:  # noqa: BLE001 - once a Trade is signed, no failure may read as "nothing happened"
             if signed is None:

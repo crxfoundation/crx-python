@@ -961,6 +961,8 @@ class Client:
             QuoteDropped: The maker dropped the quote. ``best`` is the best live quote, or None.
             QuoteRejected: ``reject()`` took this RFQ.
             TradeUnknown: An earlier accept has no answer yet.
+            ServiceUnavailable: The service is unavailable. The message says when the trade may still open: call
+                this again with the same quote before you accept another one.
             EarlierOutcome: An earlier accept has its final answer now.
         """
         self._need_seat()
@@ -991,12 +993,10 @@ class Client:
                 t, view = self._trade_once(b, quote, wait)
             except TradeUnknown:
                 raise
-            except MarkUnavailable as e:
-                if not getattr(e, "after_sig", False):
-                    self._accepts.pop(quote.rfq_id, None)
-                raise  # after a signature the gateway can keep the round: its status decides
-            except CrxError:
-                self._accepts.pop(quote.rfq_id, None)  # refused before anything was reserved
+            except CrxError as e:
+                # After a signature, a 5xx answer proves no refusal: the round can stand, and its status decides.
+                if not (getattr(e, "after_sig", False) and (isinstance(e, MarkUnavailable) or (e.status or 0) >= 500)):
+                    self._accepts.pop(quote.rfq_id, None)  # refused before anything was reserved
                 raise
             rec.update(raw=t.raw, word=t.status, told=_answered(t.status), final=_final(view),
                        provisional=t.provisional, tx=t.tx)

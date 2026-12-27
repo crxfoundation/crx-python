@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.22
+
+- If the answer to a signed accept is missing or says the service is unavailable, the trade may still open. Wait for the result before you accept another quote. After a 503 `service_unavailable` on a signed accept, the package keeps the accept and still raises `ServiceUnavailable`. `accept()` with the same quote reads the trade and signs nothing. An `accept()` of another quote raises `trade_unknown` until the trade has its result. Before, the package dropped the accept and the message said that the trade was not opened. Any other 5xx answer to a signed accept keeps the accept too.
+- The install line names `@v0.3.22`. A client gets this change only when it installs this version.
+- No call, field or error code is added or removed, and no argument default changes.
+
 ## 0.3.21
 
 - A POST that answers `503 service_restarting` is sent again after each `Retry-After` (1 s when absent, 0.5 s at least), for up to 6 s from the first send, with the same body bytes. A signed call signs new headers for each send; a session call sends its token again. A session client's `POST /session` sign-in does the same, for every call, GETs included.

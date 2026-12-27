@@ -23,6 +23,8 @@ def fault_after(take, fault):
             raise requests.ConnectionError("connection reset by peer")
         if fault == "mark_unavailable":
             return (503, {"code": "mark_unavailable", "error": "no mark", "details": {"pair": "USD/MXN"}})
+        if fault == "service_unavailable":
+            return (503, {"code": "service_unavailable", "error": "service temporarily unavailable"})
         return (502, "<html>bad gateway</html>")
     return route
 
@@ -53,13 +55,16 @@ def first_trade(c, q):
         return type(e)
 
 
-@pytest.mark.parametrize("fault, first", [("timeout", "sending"), ("mark_unavailable", crx.MarkUnavailable)],
-                         ids=["timeout", "mark_unavailable"])
+@pytest.mark.parametrize("fault, first", [("timeout", "sending"), ("mark_unavailable", crx.MarkUnavailable),
+                                          ("service_unavailable", crx.ServiceUnavailable)],
+                         ids=["timeout", "mark_unavailable", "service_unavailable"])
 def test_trade_retry_after_a_fault_signs_and_posts_nothing(make_client, venue, session, clock, fault, first):
-    """After a read timeout the first call reads ``sending``; after 503 mark_unavailable it raises, and the gateway
-    may keep the round. The retry signs and posts nothing."""
+    """After a read timeout the first call reads ``sending``; after a 503 of these two codes it raises, and the
+    gateway may keep the round. Another quote is not signed. The retry signs and posts nothing."""
     c, q = faulted_quote(make_client, venue, session, clock, fault)
     assert first_trade(c, q) == first
+    with pytest.raises(crx.TradeUnknown):
+        c.trade(other_rfq(q), wait=0)
     t = c.trade(q, wait=30)
     assert t.status == "sending" and (t.rfq_id, t.quote_id) == (RFQ, QID)
     (body,) = accepts(session)
