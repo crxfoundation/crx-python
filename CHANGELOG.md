@@ -4,10 +4,13 @@
 
 - `crx.guard` and the `crx-guardian` command run a price guardian in one line: each pass compares every manual price in its wait with the firm's own price (a number, a URL or a function) and cancels a price whose gap passes the tolerance, with a reason that names both prices, the gap and the tolerance. Test venue by default; `live=True` or `--live` for Live; `dry_run` sends nothing.
 - `crx.guard` gives the time of the CRX price to a price function that needs a second argument, and to a price URL that holds `{time}` (Unix seconds). A function that takes the pair alone and a URL without `{time}` get the same call as before. `Proposal.price_time` is new: the settlement time of a fixing or a trade price; the proposal time of a steward mark or a final price.
+- `Guardian` and `crx.guard` name four more pairs: EUR/USD, USD/INR, USD/PHP and BTC/USD. A price function or URL that serves every pair is now called for these pairs too.
+- The bot names the pairs that are covered and `NOT COVERED` at start. A waiting price that is not covered gets one line that says so: the bot does not compare it and does not cancel it.
 - `crx.SafeProposer` puts a change in a Safe's queue: `propose(action, values)` reviews it through the decisions API, checks the Safe transaction against its hash, records it and proposes it to the Safe Transaction Service; `propose_tx` takes any Safe transaction; `add_delegate` and `remove_delegate` manage the proposing key. The owners confirm in the Safe app; the SDK never confirms. An owner key is refused (its proposal would count as its confirmation).
 - Live cancel opens: the Live guardian role contract is `0x810e82301f0688091AFe588746062F16CD80C0ad`, role `VETO`. A wallet that holds the role can cancel manual prices; any other wallet gets `not_guardian` and nothing is sent.
 - `Guardian` reads and posts to `https://discover.crxfx.com` by default. `safe.crxfx.com` is retired. The paths, the fields and the signed reason text are unchanged; the text names the new host on its `Domain` line. `portal_url=` and `CRX_SAFE_URL` still name another host: a client that sets one of them to `https://safe.crxfx.com` changes it to `https://discover.crxfx.com`.
 - An earlier version does the same with `portal_url="https://discover.crxfx.com"` or `CRX_SAFE_URL=https://discover.crxfx.com`. Without either, its `cancel()` still cancels on the chain and returns `reason_recorded` `False`; `history()` gives no `reason`; `reference` comes from Hermes when set, else the latest CRX print.
+- 0.7.0 holds every change of 0.6.3 and 0.6.4.
 - The install line names `@v0.7.0`. The default of `portal_url=` is the one argument default that changes. No existing call, field or error code changes.
 
 ## 0.6.4

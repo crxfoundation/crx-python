@@ -173,6 +173,15 @@ def _shown(src: Any, timed: bool) -> str:
     return name + (" with the time of the price" if timed else "")
 
 
+def _coverage(sources: Mapping[str, Any]) -> str:
+    """The pairs the bot compares and the ones it does not, as the start line shows them."""
+    names = [r["pair"] for r in PAIRS]
+    off = [] if ANY_PAIR in sources else [n for n in names if n not in sources]
+    return (f"covered: {', '.join(n for n in names if n not in off)}; "
+            f"NOT COVERED: {', '.join(off) + ' (no firm price is set), ' if off else ''}"
+            "any other pair and each trade price")
+
+
 def _writer(log: Any) -> Callable[[str], Any]:
     if log is None:
         return lambda line: print(line, flush=True)
@@ -224,7 +233,8 @@ class _Bot:
         return self._decision(action, p, line=self.line(word, text), **kw)
 
     def _decide(self, p: Proposal, k: tuple[str, int, str]) -> Decision:
-        label = f"{p.pair or 'no pair'} {p.kind}: CRX {p.price}"
+        none = "no pair" if p.kind in ("trade_price", "unknown") else "unlisted pair"
+        label = f"{p.pair or none} {p.kind}: CRX {p.price}"
         tail = f"Proposal {p.tx}."
         try:
             check_cancellable(p.expiry)
@@ -232,13 +242,19 @@ class _Bot:
             return self._final(k, "report", "REPORT",
                                f"{label}; the kind is outside the guardian role; no action. {tail}", p)
         if p.pair is None:
-            return self._final(k, "report", "REPORT", f"{label}; no pair to compare; no action. {tail}", p)
+            what = ("a trade price" if p.kind == "trade_price"
+                    else f"feed {p.feed_id}, which is not a pair of this SDK version")
+            return self._final(k, "report", "REPORT",
+                               f"{label}; NOT COVERED: {what}. The bot does not compare it and does not cancel it. "
+                               f"{tail}", p)
         if p.ready:
             return self._final(k, "late", "LATE",
                                f"{label}; the wait is over; the bot sends no cancel after it. {tail}", p)
         name = p.pair if p.pair in self.sources else ANY_PAIR
         if name not in self.sources:
-            return self._final(k, "skip", "SKIP", f"{label}; no firm price is set for {p.pair}. {tail}", p)
+            return self._final(k, "skip", "SKIP",
+                               f"{label}; NOT COVERED: no firm price is set for {p.pair}. The bot does not compare it "
+                               f"and does not cancel it. {tail}", p)
         try:
             firm = self._firm(name, p)
         except _NoPrice as e:
@@ -351,7 +367,8 @@ def guard(
             A function that takes the pair, or the pair and that time (the second argument with no default), and
             returns a number, or None when it has no price. Return your own 5-minute average up to that time.
         tolerance_bp: The largest gap kept, in basis points: above 0, at most 10,000.
-        pair: The one pair of ``price``. Without it, a URL or a function serves each pair.
+        pair: The one pair of ``price``. Without it, a URL or a function serves each pair of this SDK version. The
+            start line names the pairs that are covered and the ones that are not.
         key, key_file, account: The guardian wallet, as for ``Guardian``. Not needed with ``dry_run=True``.
         live: False (default) for the Test venue; True for Live.
         dry_run: True logs each price the bot would cancel and sends nothing.
@@ -387,7 +404,7 @@ def guard(
     bot = _Bot(g, sources, tolerance, dry_run, write)
     prices = ", ".join(f"{'every pair' if n == ANY_PAIR else n} {_shown(s, bot.timed[n])}" for n, s in sources.items())
     bot.line("START", f"guardian {g.address or 'with no key'} on the {'Live' if live else 'Test venue'}; "
-                      f"tolerance {_text(tolerance)} bp; firm prices: {prices}; "
+                      f"tolerance {_text(tolerance)} bp; firm prices: {prices}; {_coverage(sources)}; "
                       f"{'one pass' if once else f'a pass every {every:g} s'}"
                       f"{'; dry run, nothing is sent' if dry_run else ''}.")
     while True:

@@ -305,7 +305,7 @@ Live: drop `test=True` and pass `rpc_url=` or set `CRX_RPC`. Live reads work now
 | `watch(every=30)` | Yields each new proposal once. No end. |
 | `post_test_price(pair, off_bp=0, kind="fixing")` | Test only. A new `Proposal` on the Test venue. `kind`: `fixing`, `final_price` or `steward_mark`. At most 5 open per wallet. |
 
-- `kind` is `fixing`, `final_price`, `steward_mark` or `trade_price`. `pair` is `USD/BRL`, `USD/MXN` or `USDC/USDT`, and `None` for a trade price.
+- `kind` is `fixing`, `final_price`, `steward_mark` or `trade_price`. `pair` is `USD/BRL`, `USD/MXN`, `USDC/USDT`, `EUR/USD`, `USD/INR`, `USD/PHP` or `BTC/USD`. It is `None` for a trade price and for a pair outside this list.
 - `reference` is Pyth spot from `hermes_url=` or `CRX_HERMES_URL` when set, else the portal's reference (Pyth spot under 5 minutes old, else the latest CRX print), else the latest CRX print on the chain. `reference_source` is `pyth` or `crx`. `diff_bp` is (price - reference) / reference x 10,000. `post_test_price()` uses the same reference as `proposals()`.
 - `cancel()` refuses a trade hold release and the listed mark of a pair with `not_cancellable`, before any send. The reason is 10 to 280 characters on one line.
 - The reason goes to `portal_url=` (default `https://discover.crxfx.com`, or `CRX_SAFE_URL`). A reason that is not recorded leaves the cancel in force: `reason_recorded` is `False` and `reason_error` holds the code. `record_reason(c.tx, p.feed_id, p.expiry, reason)` sends it again. A portal that has not read the cancel yet gets the same post again, 3 posts over about 20 seconds.
@@ -360,14 +360,14 @@ Live: drop `test=True` and pass `rpc_url=` or set `CRX_RPC`. Live reads work now
 - After an outage, a steward mark or a final price is the average of the last clean 5-minute interval before the price source stopped. That interval ends before the given time, and the two prices can differ for that reason alone. Compare with care: when your source had also stopped at that time, return your last full 5-minute average before the stop.
 - Gap = |CRX price - firm price| / firm price x 10,000. Above `tolerance_bp`: cancel. At or below: keep. Each pass compares a kept price again while its wait lasts.
 - One log line per event, in New York time:
-  - `START`: the wallet, the venue, the tolerance, the firm price sources and the pass interval.
+  - `START`: the wallet, the venue, the tolerance, the firm price sources, the pairs that are covered and `NOT COVERED`, and the pass interval.
   - `CANCEL`: the gap passes the tolerance. The line names the cancel transaction and whether the reason was recorded.
   - `KEEP`: the gap is within the tolerance. One line per price.
   - `DRY-RUN`: the gap passes the tolerance; nothing is sent.
   - `NO-PRICE`: no firm price: the function returned `None`, no number above 0 or raised an error, or the URL did not answer or sent no number above 0. The next pass tries again.
   - `FAILED`: the cancel did not go through, for example no ETH for the network fee; the next pass tries again while the wait lasts.
-  - `REPORT`: no action. The wallet holds no guardian role, the role does not cover this cancel, the kind is outside the guardian role, or the price has no pair to compare.
-  - `SKIP`: no firm price is set for the pair.
+  - `REPORT`: no action. The wallet holds no guardian role, the role does not cover this cancel, the kind is outside the guardian role, or the price is `NOT COVERED`: a trade price, or a pair outside this SDK version. The bot does not compare and does not cancel a price that is not covered.
+  - `SKIP`: `NOT COVERED`: no firm price is set for the pair. The bot does not cancel its prices.
   - `LATE`: the 2-hour wait is over; the bot sends no cancel.
   - `ERROR`: the read of the waiting prices failed; the next pass tries again.
 

@@ -7,6 +7,7 @@ from decimal import Decimal
 from functools import partial
 
 import pytest
+from eth_utils import keccak
 
 import crx
 from crx import guardian as gd
@@ -148,6 +149,29 @@ def test_a_price_source_that_asks_for_the_time_gets_the_time_of_the_price(built,
     assert trade.price_time == E1
 
 
+@pytest.mark.parametrize("firm, feed, covered, line", [
+    (lambda pair: 1.05, "0x" + "ab" * 32, "NOT COVERED: any other pair and each trade price",
+     "REPORT unlisted pair fixing: CRX 6.160000; NOT COVERED: feed 0x" + "ab" * 32),
+    ({"USD/BRL": 5.98}, gd.PAIRS[3]["feedId"],
+     "covered: USD/BRL; NOT COVERED: USD/MXN, USDC/USDT, EUR/USD, USD/INR, USD/PHP, BTC/USD (no firm price is set)",
+     "SKIP EUR/USD fixing: CRX 6.160000; NOT COVERED: no firm price is set for EUR/USD"),
+])
+def test_a_pair_the_bot_does_not_cover_is_named_at_start_and_on_a_waiting_price(built, node, firm, feed, covered, line):
+    node.propose(feed, E1, 6_160_000, NOW + 3600, block=100)
+    _, lines = run(firm, once=True)
+    assert covered in lines[0] and line in lines[1] and "does not cancel it" in lines[1]
+    assert len(lines) == 2 and node.sent == []
+
+
+@pytest.mark.parametrize("row", gd.PAIRS, ids=lambda r: r["pair"])
+def test_each_listed_pair_is_compared_and_cancelled_by_its_feed_and_by_its_pair_id(built, node, row):
+    assert row["pairId"] == "0x" + keccak(text=row["code"]).hex()
+    node.propose(row["feedId"], E1, 6_160_000, NOW + 3600, block=100)
+    node.propose(row["pairId"], gd.FINAL_FIX_MARK, 6_160_000, NOW + 3600, block=101)
+    out, _ = run(5.98, pair=row["pair"], once=True)
+    assert [(d.pair, d.action) for d in out] == [(row["pair"], "cancel")] * 2 and node.pending == {}
+
+
 @pytest.mark.parametrize("case", ["trade price", "trade hold", "no role"])
 def test_a_price_outside_the_guardian_role_is_reported_and_nothing_is_sent(built, node, key, case):
     if case == "trade price":
@@ -208,7 +232,7 @@ def test_a_missing_firm_price_or_a_failed_cancel_sends_nothing_final_and_the_nex
     (["--price", "USD/BRL=" + PORTAL + "/down", "--tolerance-bp", "50", "--dry-run", "--once"], 1, "NO-PRICE"),
     (["--price", "USD/BRL=5.98", "--tolerance-bp", "50", "--once"], 2, "--key-file is needed"),
     (["--price", "5.98", "--tolerance-bp", "50", "--dry-run"], 2, "is not PAIR=PRICE"),
-    (["--price", "EUR/USD=1.1", "--tolerance-bp", "50", "--dry-run"], 2, "Unknown pair 'EUR/USD'"),
+    (["--price", "GBP/USD=1.3", "--tolerance-bp", "50", "--dry-run"], 2, "Unknown pair 'GBP/USD'"),
     (["--price", "USD/BRL=http://px.example", "--tolerance-bp", "50", "--dry-run"], 2, "must be https"),
     (["--price", "USD/BRL=5.98", "--tolerance-bp", "0", "--dry-run"], 2, "tolerance_bp"),
     (["--price", "USD/BRL=5.98", "--tolerance-bp", "50", "--dry-run", "--every", "0"], 2, "every is 1 second"),
