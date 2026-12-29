@@ -267,6 +267,18 @@ class Proposal:
         """True once the wait has run: any caller can write the price."""
         return self.seconds_left == 0
 
+    @property
+    def price_time(self) -> int | None:
+        """The time at which to compare the price with your own, in Unix seconds: the settlement time of a fixing or a
+        trade price. A steward mark and a final price name no such time: for them it is the proposal time, or None
+        when that time cannot be read."""
+        if self.kind == "fixing":
+            return self.expiry
+        if self.kind == "trade_price":
+            return self.expiry - TRADE_PRICE_TAG
+        # An end time of the averaging interval, once CRX supplies one for these two kinds, goes here first.
+        return int(self.proposed_at.timestamp()) if self.proposed_at else None
+
 
 @dataclass(frozen=True)
 class Outcome:

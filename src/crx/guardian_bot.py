@@ -7,8 +7,8 @@ outside the tolerance.
     crx-guardian --key-file guardian.key --price USD/BRL=5.98 --tolerance-bp 50
 
 Each pass reads the manual prices that wait for their write. For each one still in its wait, the bot gets the owner's
-price of its pair. A gap above ``tolerance_bp`` cancels the price at once, with a reason that names both prices, the
-gap and the tolerance. A gap inside the tolerance leaves the price, and later passes compare it again while its wait
+price of its pair, at the time of the CRX price when the source takes a time. A gap above ``tolerance_bp`` cancels
+the price at once, with a reason that names both prices, the gap and the tolerance. A gap inside the tolerance leaves the price, and later passes compare it again while its wait
 lasts. The bot uses the one power of the guardian role, the cancel of a manual price in its wait. A price the role
 does not cover is reported in the log, never acted on. The Test venue is the default; Live needs ``live=True``.
 """
@@ -16,6 +16,7 @@ does not cover is reported in the log, never acted on. The Test venue is the def
 from __future__ import annotations
 
 import argparse
+import inspect
 import logging
 import sys
 from collections.abc import Mapping
@@ -103,10 +104,10 @@ def _pair_name(name: Any) -> str:
     return row["pair"]
 
 
-def _source(value: Any, where: str) -> Decimal | str | Callable[[str], Any]:
+def _source(value: Any, where: str) -> Decimal | str | Callable[..., Any]:
     if _is_url(value):
         url = value.strip()
-        u = urlsplit(url.replace("{pair}", "USD/BRL"))
+        u = urlsplit(url.replace("{pair}", "USD/BRL").replace("{time}", "0"))
         if not (u.scheme == "https" and u.hostname) and not (
                 u.scheme == "http" and u.hostname in ("localhost", "127.0.0.1")):
             raise ConfigError(f"The price URL of {where} must be https.")
@@ -140,14 +141,36 @@ def _sources(price: Any, pair: Any) -> dict[str, Any]:
     return {ANY_PAIR: src}
 
 
-def _shown(src: Any) -> str:
+def _takes_time(src: Any) -> bool:
+    """True when a source gets the time of the price: a URL with ``{time}``, or a function that needs a second
+    argument. A function that can be called with the pair alone, or whose signature cannot be read, gets the pair."""
+    if isinstance(src, Decimal):
+        return False
+    if isinstance(src, str):
+        return "{time}" in src
+    try:
+        # A decorator can supply arguments itself: its own signature decides, not the one of the function it wraps.
+        sig = inspect.signature(src, follow_wrapped=False)
+    except (TypeError, ValueError):
+        return False
+    return not _binds(sig, "pair") and _binds(sig, "pair", 0)
+
+
+def _binds(sig: inspect.Signature, *args: Any) -> bool:
+    try:
+        sig.bind(*args)
+    except TypeError:
+        return False
+    return True
+
+
+def _shown(src: Any, timed: bool) -> str:
     """A source as the start line shows it: the number, the URL's host (a URL can hold an access token) or
-    ``function``."""
+    ``function``, and whether it gets the time of the price."""
     if isinstance(src, Decimal):
         return _text(src)
-    if isinstance(src, str):
-        return "URL at " + (urlsplit(src).hostname or "?")
-    return "function"
+    name = "URL at " + (urlsplit(src).hostname or "?") if isinstance(src, str) else "function"
+    return name + (" with the time of the price" if timed else "")
 
 
 def _writer(log: Any) -> Callable[[str], Any]:
@@ -170,6 +193,7 @@ class _Bot:
                  write: Callable[[str], Any]) -> None:
         self.g = guardian
         self.sources = sources
+        self.timed = {name: _takes_time(src) for name, src in sources.items()}
         self.tol = tolerance
         self.dry_run = dry_run
         self.write = write
@@ -212,11 +236,11 @@ class _Bot:
         if p.ready:
             return self._final(k, "late", "LATE",
                                f"{label}; the wait is over; the bot sends no cancel after it. {tail}", p)
-        src = self.sources.get(p.pair, self.sources.get(ANY_PAIR))
-        if src is None:
+        name = p.pair if p.pair in self.sources else ANY_PAIR
+        if name not in self.sources:
             return self._final(k, "skip", "SKIP", f"{label}; no firm price is set for {p.pair}. {tail}", p)
         try:
-            firm = self._firm(src, p.pair)
+            firm = self._firm(name, p)
         except _NoPrice as e:
             why = str(e)
             line = ""
@@ -260,13 +284,17 @@ class _Bot:
                                    f"again while the wait lasts. {tail}")
         return self._decision("failed", p, firm, gap, line=line)
 
-    def _firm(self, src: Any, pair: str) -> Decimal:
+    def _firm(self, name: str, p: Proposal) -> Decimal:
+        src, timed = self.sources[name], self.timed[name]
         if isinstance(src, Decimal):
             return src
+        when = p.price_time if timed else None
+        if timed and when is None:
+            raise _NoPrice("the time of the CRX price cannot be read")
         if isinstance(src, str):
-            return self._from_url(src, pair)
+            return self._from_url(src.replace("{time}", str(when)), p.pair)
         try:
-            value = src(pair)
+            value = src(p.pair, when) if timed else src(p.pair)
         except Exception as e:  # noqa: BLE001 - the owner's function; the next pass calls it again
             raise _NoPrice(f"the price function raised {type(e).__name__}: {clean(e, 80)}") from None
         if value is None:
@@ -319,7 +347,9 @@ def guard(
         price: The owner's price. A number, with ``pair=``. A mapping of pair to number, URL or function; the key
             ``"*"`` serves each pair the mapping does not name. An https URL: ``{pair}`` in it becomes the pair, such
             as ``USD/BRL``; the answer is a plain number, a JSON number, or JSON with ``price`` or the pair as a key.
-            A function that takes the pair and returns a number, or None when it has no price.
+            ``{time}`` in it becomes the time of the CRX price in Unix seconds (``Proposal.price_time``).
+            A function that takes the pair, or the pair and that time (the second argument with no default), and
+            returns a number, or None when it has no price. Return your own 5-minute average up to that time.
         tolerance_bp: The largest gap kept, in basis points: above 0, at most 10,000.
         pair: The one pair of ``price``. Without it, a URL or a function serves each pair.
         key, key_file, account: The guardian wallet, as for ``Guardian``. Not needed with ``dry_run=True``.
@@ -355,7 +385,7 @@ def guard(
         raise ConfigError("crx.guard needs the guardian key: key=, key_file= or account=. "
                           "dry_run=True runs without one.")
     bot = _Bot(g, sources, tolerance, dry_run, write)
-    prices = ", ".join(f"{'every pair' if n == ANY_PAIR else n} {_shown(s)}" for n, s in sources.items())
+    prices = ", ".join(f"{'every pair' if n == ANY_PAIR else n} {_shown(s, bot.timed[n])}" for n, s in sources.items())
     bot.line("START", f"guardian {g.address or 'with no key'} on the {'Live' if live else 'Test venue'}; "
                       f"tolerance {_text(tolerance)} bp; firm prices: {prices}; "
                       f"{'one pass' if once else f'a pass every {every:g} s'}"
@@ -401,8 +431,8 @@ def main(argv: list[str] | None = None) -> int:
         description="Cancel each waiting manual price more than --tolerance-bp from the firm price. "
                     "Test venue unless --live.")
     parser.add_argument("--price", action="append", required=True, metavar="PAIR=PRICE",
-                        help="firm price: USD/BRL=5.98, USD/MXN=https://... ({pair} allowed), or one https URL for "
-                             "every pair; repeat for each pair")
+                        help="firm price: USD/BRL=5.98, USD/MXN=https://... ({pair} and {time} allowed), or one "
+                             "https URL for every pair; repeat for each pair")
     parser.add_argument("--tolerance-bp", required=True, metavar="BP", help="largest gap kept, in basis points")
     parser.add_argument("--key-file", metavar="PATH", help="guardian key file, owner-only (not needed with --dry-run)")
     parser.add_argument("--live", action="store_true", help="run on Live (default: Test venue)")

@@ -298,7 +298,7 @@ Live: drop `test=True` and pass `rpc_url=` or set `CRX_RPC`. Live reads work now
 
 | Call | Returns |
 |---|---|
-| `proposals()` | Each `Proposal` that waits for its write: `pair`, `kind`, `price`, `reference`, `diff_bp`, `ready_at` (UTC), `seconds_left`, `proposer`, `tx`. |
+| `proposals()` | Each `Proposal` that waits for its write: `pair`, `kind`, `price`, `price_time` (Unix seconds), `reference`, `diff_bp`, `ready_at` (UTC), `seconds_left`, `proposer`, `tx`. |
 | `cancel(p, reason)` | A `Cancel`: `tx`, `reason_recorded`, `reason_error`. One transaction from the wallet; the network fee is in the chain's coin. |
 | `record_reason(tx, feed_id, expiry, reason)` | `(recorded, error)`. Sends the reason of a mined cancel again. |
 | `history(days=30, pair=None)` | Each `Outcome` of the period, newest first: `cancelled`, `written`, `replaced` or `pending`, with `by`, `outcome_tx`, `outcome_at`, `reason`. A cancel's `by` is the wallet that sent it; its `reason` comes from the portal's history (30 days at most), else `None`. |
@@ -332,11 +332,32 @@ Live: drop `test=True` and pass `rpc_url=` or set `CRX_RPC`. Live reads work now
    ```
 
    ```bash
-   crx-guardian --key-file guardian.key --price USD/BRL=5.98 --price "USD/MXN=https://prices.example.com/{pair}" --tolerance-bp 50
+   crx-guardian --key-file guardian.key --price USD/BRL=5.98 --price "USD/MXN=https://prices.example.com/{pair}?at={time}" --tolerance-bp 50
+   ```
+
+4. For a running bot, give a function or a URL that takes the time, so each CRX price is compared with your price at the same time:
+
+   ```python
+   def price_at(pair, when):         # when: Unix seconds
+       return desk.twap(pair, when)  # your 5-minute average up to that time
+
+   crx.guard(price_at, 50, key_file="guardian.key")
    ```
 
 - The Test venue is the default. Live needs `live=True` (`--live`) and an RPC.
-- The firm price is a number with `pair=`, a mapping of pair to price, an https URL, or a function that takes the pair and returns a number or `None`. In a URL, `{pair}` becomes the pair, such as `USD/BRL`. The URL answers a plain number, a JSON number, or JSON with `price` or the pair as a key.
+- The firm price is a number with `pair=`, a mapping of pair to price, an https URL, or a function that takes the pair, or the pair and a time, and returns a number or `None`. In a URL, `{pair}` becomes the pair, such as `USD/BRL`, and `{time}` becomes the time in Unix seconds. The URL answers a plain number, a JSON number, or JSON with `price` or the pair as a key.
+- A function gets the time when its second argument has no default. A function that can be called with the pair alone gets the pair alone. Wrap a decorated function: `lambda pair, when: price_at(pair, when)`. The `START` line shows which sources get the time.
+- Return your own 5-minute average up to the given time: the mean of six one-minute prices, the first and the last minute included. This is the rule of the CRX price. A source that returns its price now can cancel a correct price of an earlier settlement time.
+- The time by kind (`Proposal.price_time`):
+
+  | `kind` | Time |
+  |---|---|
+  | `fixing` | The settlement time. |
+  | `trade_price` | The settlement time of the trade. The bot reports this kind and does not compare it. |
+  | `steward_mark`, `final_price` | The time CRX proposed the price. The proposal does not carry the end of the averaging interval. |
+
+- A fixing is the average of the 5 minutes that end at the settlement time. After an outage it is the first full 5-minute interval in the hour after that time, else the last full one before it. `GET /positions` gives the end of the interval in `calculation_agent_rates[].source_time`, where CRX states it.
+- After an outage, a steward mark or a final price is the average of the last clean 5-minute interval before the price source stopped. That interval ends before the given time, and the two prices can differ for that reason alone. Compare with care: when your source had also stopped at that time, return your last full 5-minute average before the stop.
 - Gap = |CRX price - firm price| / firm price x 10,000. Above `tolerance_bp`: cancel. At or below: keep. Each pass compares a kept price again while its wait lasts.
 - One log line per event, in New York time:
   - `START`: the wallet, the venue, the tolerance, the firm price sources and the pass interval.

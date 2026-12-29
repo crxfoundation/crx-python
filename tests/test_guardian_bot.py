@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from decimal import Decimal
+from functools import partial
 
 import pytest
 
@@ -105,6 +107,45 @@ def test_each_firm_price_source_gives_the_same_firm_price(built, node, session, 
         session.routes[("GET", route[0])] = route[1]
     (d,), _ = run(price, pair=pair, dry_run=True, once=True)
     assert (d.action, d.firm) == ("dry_run", Decimal("5.98"))
+
+
+def _unreadable(calls):
+    def fn(*args):
+        calls.append(args)
+        return 5.98
+    fn.__signature__ = "none"  # inspect.signature raises
+    return fn
+
+
+PROPOSED = NOW + 3600 - gd.DELAY_S
+FIXING, FINAL, MARK = (BRL["feedId"], E1), (BRL["pairId"], gd.FINAL_FIX_MARK), (BRL["feedId"], gd.MARK_SLOT_A)
+
+
+@pytest.mark.parametrize("make_price, slot, asked", [
+    (lambda c: lambda pair: c.append((pair,)) or 5.98, FIXING, ("USD/BRL",)),
+    (lambda c: lambda pair, cache=None: c.append((pair, cache)) or 5.98, FIXING, ("USD/BRL", None)),
+    (lambda c: lambda *a: c.append(a) or 5.98, FIXING, ("USD/BRL",)),
+    (_unreadable, FIXING, ("USD/BRL",)),
+    (lambda c: lambda pair, when: c.append((pair, when)) or 5.98, FIXING, ("USD/BRL", E1)),
+    (lambda c: lambda pair, when: c.append((pair, when)) or 5.98, FINAL, ("USD/BRL", PROPOSED)),
+    (lambda c: lambda pair, when: c.append((pair, when)) or 5.98, MARK, ("USD/BRL", PROPOSED)),
+    (lambda c: partial(lambda n, pair, when: c.append((n, pair, when)) or 5.98, 5), FIXING, (5, "USD/BRL", E1)),
+    (PORTAL + "/px/{pair}", FIXING, "/px/USD/BRL"),
+    (PORTAL + "/px/{pair}?at={time}", FIXING, f"/px/USD/BRL?at={E1}"),
+])
+def test_a_price_source_that_asks_for_the_time_gets_the_time_of_the_price(built, node, session, make_price, slot, asked):
+    node.propose(*slot, 6_160_000, NOW + 3600, block=100)
+    calls = []
+    url = isinstance(make_price, str)
+    if url:
+        session.routes[("GET", asked)] = (200, 5.98)
+    (d,), lines = run(make_price if url else make_price(calls), dry_run=True, once=True)
+    assert (d.action, d.firm) == ("dry_run", Decimal("5.98"))
+    assert PORTAL + asked in session.gets if url else calls == [asked]
+    timed = "{time}" in make_price if url else asked[-1] in (E1, PROPOSED)
+    assert ("with the time of the price" in lines[0]) is timed
+    trade = replace(d.proposal, kind="trade_price", expiry=gd.TRADE_PRICE_TAG | E1, pair=None)
+    assert trade.price_time == E1
 
 
 @pytest.mark.parametrize("case", ["trade price", "trade hold", "no role"])
