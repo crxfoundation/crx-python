@@ -73,24 +73,32 @@ The script runs the API Quickstart on testnet: deposit, request a quote, accept,
 15:41:34 6/6 Withdraw 1000 USDC POST /withdraw             -> accepted
 ```
 
-On mainnet, start with the script of the [API Quickstart](https://discover.crxfx.com/api-docs/api-overview) page on Discover. `examples/quickstart.py` is the same script. It deposits 100 USDC and requests a quote for 100 USD of USD/MXN. It accepts the quote at 19.5 or lower, reads the positions and withdraws 50 USDC.
+On mainnet, start with the script of the [API Quickstart](https://discover.crxfx.com/api-docs/api-overview) page on Discover. `examples/quickstart.py` is the same script. It deposits 100 USDC and requests a quote for 100 USD of USD/MXN. It accepts the quote at 19.5 or lower, reads the positions and prints the command that withdraws 50 USDC.
 
 ## Tasks
 
 Each call signs, checks amounts and reads the status itself. A refusal raises a `crx.CrxError` with a `code` ([Errors](#errors)).
 
 ```python
-import time
-
 import crx
+from datetime import datetime, timedelta, timezone
 
 c = crx.Client(network="mainnet", allow_mainnet=True)  # reads CRX_WALLET_PK
+
+try:
+    market = c.market("USD/MXN")
+except crx.CrxError as e:
+    raise SystemExit(f"No deposit was made: {e}")
+settles = market.next_valid_end(2 * 60 * 60)       # the next time that settles, 2 hours ahead or later
+latest = datetime.now(timezone.utc) + timedelta(seconds=market.max_tenor_s or 0)
+if market.paused or settles > latest:
+    raise SystemExit("No deposit was made: USD/MXN has no settlement time open to a new trade.")
+print(f"Settlement time: {settles:%Y-%m-%d %H:%M} UTC")
 
 d = c.deposit(100)                                 # USDC from the seat wallet
 print(d.status, c.balance().free)
 
-week = int(time.time()) + 7 * 86_400              # Unix seconds, UTC
-q = c.quote("USD/MXN", "buy", 100, settles=week)   # best firm quote, nothing accepted
+q = c.quote("USD/MXN", "buy", 100, settles=settles)  # one firm quote, nothing accepted
 print(q.pair, q.side, q.notional, q.rate, q.settles_at, q.closes_at)
 if q.rate <= 19.5:                                 # the most MXN to pay for 1 USD
     t = c.accept(q)                                # accept before q.closes_at
@@ -100,9 +108,11 @@ else:
 
 for p in c.positions():
     print(p.pair, p.side, p.notional, p.entry_price, p.settles_at, p.unrealized_pnl)
-w = c.withdraw(50)                                 # c.withdraw() withdraws all free collateral
-print(w.amount, w.status)
+# After the next hourly check: c.withdraw(50), or c.withdraw() for all free collateral.
+print(f"Withdraw after {c.next_check():%Y-%m-%d %H:%M} UTC")
 ```
+
+If no quote arrives or the quote is refused after the deposit, request it again with `c.quote()`, or withdraw the deposit with `c.withdraw()` after the next hourly check. Do not run the full script again: it makes a new deposit. If the withdrawal is refused because the deposit has not settled, request it again after the following check.
 
 `network` is `"testnet"` (default, Avalanche Fuji) or `"mainnet"` (Ethereum). The wallet pays the network fee of a deposit, and CRX sends every other transaction and pays its fee. `unrealized_pnl` is in USDC, from the seat's side.
 
@@ -116,11 +126,11 @@ print(w.amount, w.status)
 | `markets()` | Lists each pair with its session, pause state, notional limits and premium cap, with no key. |
 | `market(pair)` | Returns one pair, or raises `market_paused` when this network does not offer it. |
 | `next_check()` | Returns the time of the next hourly check, UTC, with no request. |
-| `quote(pair, side, notional, settles=)` | Opens an RFQ and returns the best firm quote after the 10 s window. |
+| `quote(pair, side, notional, settles=)` | Opens an RFQ and returns one firm quote after the 10 s window. |
 | `ask(pair, side, notional, settles=)` | Opens an RFQ and returns at once, and `.quote()` on the result returns the winner after the 10 s window. |
 | `accept(quote)`, `trade(quote)` | Signs the trade, posts it once and waits up to `wait` for `open` or `refused`. |
 | `reject(quote)` | Sends nothing, and makes a later `accept()` on the quote's RFQ raise `quote_rejected`. |
-| `close_trade(trade_id, to=None)` | Closes an open trade with its counterparty, when the gateway offers it and picks the counterparty's answer; else the best quote of another seat, or of the seat `to` names, takes over this seat's side. Waits up to `wait` for `closed` or `refused`. |
+| `close_trade(trade_id, to=None)` | Closes an open trade with its counterparty, when the gateway offers it and picks the counterparty's answer; else a quote of another seat, or of the seat `to` names, takes over this seat's side. Waits up to `wait` for `closed` or `refused`. |
 | `close_requests()`, `answer_close(request, rate)` | Yields each request of a counterparty to close a trade with this seat. `answer_close()` answers one; an answer the gateway picks closes the trade for both seats. |
 | `deposit(amount)` | Deposits USDC and waits up to `wait` for it to count in free collateral. On testnet, it first mints the test USDC the wallet lacks. |
 | `withdraw(amount=None)` | Withdraws USDC to the seat wallet, or all free collateral with no amount. |
@@ -200,7 +210,7 @@ c.quote_live(lambda rfq: "18.49" if rfq.pair == "USD/MXN" else None, seconds=600
 
 `rfqs()`: a seat with no collateral receives no RFQ. `only=` (an `Ask` or an RFQ id) yields that RFQ alone. `after=` (an `Rfq.seq`) starts after that RFQ. With `recover_restore=True`, a cursor that the gateway refuses after a service restore restarts the stream from the start of the tape, once per stream; a second refusal raises `conflict`. The stream ends after `wait=` seconds or when `stop=` is set, and by default never ends.
 
-`send_quote()`: normal RFQs take quotes for 10 seconds. The taker gets the best quote only. The SDK signs a premium of 0 and the settlement in `rfq.expiry`. Pass `premium_bps=` or `expiry=` (a datetime, unix ms or a timedelta bound) when the rate prices other terms. The call waits until the RFQ's `closes_at` for a new deposit to count. The quote binds the seat until the RFQ's `quote_expiry_max` or a `drop_quote()`. Nothing is signed after the accept. A later quote on the same RFQ replaces the earlier one.
+`send_quote()`: normal RFQs take quotes for 10 seconds. The taker receives one quote. The SDK signs a premium of 0 and the settlement in `rfq.expiry`. Pass `premium_bps=` or `expiry=` (a datetime, unix ms or a timedelta bound) when the rate prices other terms. The call waits until the RFQ's `closes_at` for a new deposit to count. The quote binds the seat until the RFQ's `quote_expiry_max` or a `drop_quote()`. Nothing is signed after the accept. A later quote on the same RFQ replaces the earlier one.
 
 `quote_live()`: `price(rfq)` returns a rate with at most 6 decimals, or `None` to pass. `log=` takes one line per event (default `print`).
 
