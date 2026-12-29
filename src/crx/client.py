@@ -1064,6 +1064,8 @@ class Client:
             QuoteDropped: The maker dropped the quote. ``best`` is the best live quote, or None.
             QuoteRejected: ``reject()`` took this RFQ.
             TradeUnknown: An earlier accept has no answer yet.
+            ServiceUnavailable: The service is unavailable. The message says when the trade may still open: call
+                this again with the same quote before you accept another one.
             EarlierOutcome: An earlier accept has its final answer now.
         """
         self._need_seat()
@@ -1091,19 +1093,21 @@ class Client:
                 self._earlier_trades()
             b = self._binder()
             rec = {"rfq_id": quote.rfq_id, "quote": quote, "end": quote.rfq["quote_expiry_max"], "final": False,
-                   "told": False, "raw": {}, "word": "pending", "tx": None, "provisional": False}
+                   "told": False, "raw": {}, "word": "pending", "tx": None, "provisional": False,
+                   "seq": 0, "said": None, "held": False, "sure": False}
+            # GET /trades is read up to seq; said: its last word on this RFQ; held, sure: that open is
+            # provisional, final
             self._accepts[quote.rfq_id] = rec
             self._keep_accepts()
             try:
                 t, view = self._trade_once(b, quote, wait)
             except TradeUnknown:
                 raise
-            except MarkUnavailable as e:
-                if not getattr(e, "after_sig", False):
-                    self._accepts.pop(quote.rfq_id, None)
-                raise  # after a signature the gateway can keep the round: its status decides
-            except CrxError:
-                self._accepts.pop(quote.rfq_id, None)  # refused before anything was reserved
+            except CrxError as e:
+                # After a signature, a 5xx answer proves no refusal: the round can stand, and its status decides.
+                if not (getattr(e, "after_sig", False) and (
+                        isinstance(e, (MarkUnavailable, ServiceUnavailable)) or (e.status or 0) >= 500)):
+                    self._accepts.pop(quote.rfq_id, None)  # refused before anything was reserved
                 raise
             rec.update(raw=t.raw, word=t.status, told=_answered(t.status), final=_final(view),
                        provisional=t.provisional, tx=t.tx)
@@ -1247,25 +1251,83 @@ class Client:
         for rid in [k for k, r in self._accepts.items() if r["told"]][: max(len(self._accepts) - TRADES_KEPT, 0)]:
             del self._accepts[rid]
 
+    def _tape_word(self, rec: dict, opening: bool) -> str | None:
+        """Read ``GET /trades`` to its last page for the accept ``rec``: ``open``, ``refused``, or None while the
+        trade is not decided. ``rfq.cancelled`` decides only an ``opening`` RFQ, READ_AFTER_END past its quote end.
+        ``rfq.expired`` decides nothing when ``rec`` marks the quote ``accepted``."""
+        rid, pace = rec["rfq_id"].lower(), _maker.Pace(self, self._clock())
+        restored = False
+        ended = self._clock() >= rec["end"] + READ_AFTER_END
+        while True:
+            try:
+                rows, seq = _maker._page(self, rec["seq"], pace)
+            except CrxError as e:
+                if rec["seq"] and not restored and e.status == 409 and e.details.get("field") == "after":
+                    restored = True
+                    rec.update(seq=0, said=None, held=False, sure=False)  # a restored tape: read it once from the start
+                    continue
+                return None
+            for row in rows:
+                d = row.get("data") if isinstance(row, dict) else None
+                if not isinstance(d, dict) or str(d.get("rfq_id")).lower() != rid:
+                    continue
+                kind = row.get("type")
+                if kind == "trade.opened":
+                    sure = d.get("final") is True
+                    rec.update(said="open", held=not sure and d.get("provisional") not in (None, False), sure=sure)
+                elif kind == "trade.final":
+                    rec.update(held=False, sure=True)
+                elif kind == "trade.retracted":
+                    rec.update(said="retracted", held=False, sure=False)
+                elif kind == "trade.refused":
+                    rec.update(said="refused", held=False, sure=False)
+                elif kind == "rfq.expired" and rec["said"] not in ("open", "refused") and not rec.get("accepted"):
+                    rec.update(said="refused" if rec["said"] == "retracted" else "expired", held=False, sure=False)
+                elif kind == "rfq.cancelled" and rec["said"] is None:
+                    rec["said"] = "cancelled"
+            rec["seq"] = seq
+            if len(rows) < _maker.PAGE:
+                break
+        if rec["said"] == "cancelled":
+            return "refused" if opening and ended else None
+        return {"retracted": None, "expired": "refused"}.get(rec["said"], rec["said"])
+
     def _trade_read(self, rec: dict) -> tuple[str, bool, dict]:
-        """Read the accept ``rec`` once. Past its quote end, a view with no answer defers to ``positions()``."""
+        """Read the accept ``rec`` once. A view that names no trade status never refuses it: ``GET /trades`` does.
+        120 s past the quote end, or when the RFQ ended, ``positions()`` is read first. The tape after it can take
+        an open position back."""
         rid, past = rec["rfq_id"], self._clock() >= rec["end"] + READ_AFTER_END
         try:
-            view, read = self._gw.request("GET", f"/rfqs/{rid}"), True
+            view = self._gw.request("GET", f"/rfqs/{rid}")
         except CrxError:
-            view, read = {}, False
+            view = {}
         view = view if isinstance(view, dict) else {}
-        word = _trade_word(view)
-        if _answered(word) or not past:
+        word, named = _trade_word(view), _text(view.get("trade_status")) is not None
+        ended = word == "refused" and not named
+        if not ended and (_answered(word) or not past):
             return word, _final(view), view
-        try:
-            mine = [p for p in self.positions() if p.rfq_id.lower() == rid.lower()]
-        except CrxError:
+        if past or ended:
+            try:
+                mine = [p for p in self.positions() if p.rfq_id.lower() == rid.lower()]
+            except CrxError:
+                return "pending" if ended else word, False, view
+            if mine and _text(mine[0].status) != "refused":
+                served, word = word, _text(mine[0].status) or "pending"
+                if word != "open" or mine[0].final:
+                    return word, mine[0].final, view
+                # The tape is read after the position: it can take that open back, or say whether it is provisional.
+                # rfq.expired does not take it back, and a served trade status stands over a refusal.
+                read = self._tape_word(rec, False)
+                if rec["said"] in ("refused", "retracted"):
+                    return served if named else "refused" if read == "refused" else "pending", False, view
+                held = rec["held"] if rec["said"] == "open" else not rec["sure"]
+                return word, rec["sure"], dict(view, trade_status=word, trade_provisional=held)
+        if named:
             return word, False, view
-        if mine:
-            return _text(mine[0].status) or "pending", mine[0].final, view
-        if read and _text(view.get("trade_status")) is None:
-            return "refused", False, view
+        opening = "status" in view and view.get("kind", "open") == "open" and not view.get("closes_rfq_id")
+        word = self._tape_word(rec, opening) or "pending"
+        if word == "open":
+            return word, rec["sure"], dict(view, trade_status=word, trade_provisional=rec["held"])
         return word, False, view
 
     def _trade_again(self, rec: dict, wait: float) -> Trade:
@@ -1281,6 +1343,12 @@ class Client:
                 word = _trade_word(view)
                 rec.update(word=word, told=_answered(word), final=_final(view), provisional=_provisional(view),
                            tx=_word(view.get("trade_tx")) or rec.get("tx"))
+            elif rec["word"] == "open" and self._clock() >= rec["end"] + READ_AFTER_END:
+                word = self._tape_word(rec, False)
+                if rec["said"] == "retracted":
+                    word = "pending"
+                if word is not None and rec["said"] != "expired":  # a failed read or rfq.expired keeps the last word
+                    rec.update(word=word, told=_answered(word), final=rec["sure"], provisional=rec["held"])
         if not rec["told"]:
             deadline = self._clock() + wait
             while True:
@@ -1906,7 +1974,7 @@ class Client:
         The maker signs nothing more, and CRX pays the network fee.
 
         Args:
-            timeout: Seconds to wait for the accept. Defaults to the end of the RFQ's quote window.
+            timeout: Seconds to wait for the accept. Defaults to 5 s past the RFQ's ``closes_at``.
             poll: Seconds between reads. Defaults to 1.
             wait: Seconds to read the trade after the accept. Defaults to 30 minutes on testnet and 15
                 minutes on mainnet.
@@ -1915,8 +1983,9 @@ class Client:
             The trade once it is ``open`` or ``refused``, else ``sending`` or ``pending`` when ``wait`` ends.
 
         Raises:
-            QuoteLost: No trade opened. ``reason`` is ``another_maker``, ``expired``, ``cancelled``,
-                ``dropped`` or ``timeout``.
+            QuoteLost: ``reason`` is ``another_maker``, ``expired``, ``cancelled`` or ``dropped`` when the quote
+                was not accepted. It is ``timeout`` when the wait for the accept ended first: the quote can still
+                be accepted, or its trade can be open. Call again.
         """
         self._need_seat()
         self._need_local_key("confirm()")

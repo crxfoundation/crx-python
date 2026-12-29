@@ -313,6 +313,26 @@ def test_a_failed_decline_still_raises(client, session):
     assert e.value.details["declined"] is False and not g.signed
 
 
+def test_a_signature_that_can_be_held_is_neither_declined_nor_read_as_refused(client, session):
+    mark, down, limited, conflict = [(s, {"code": c, "error": c}) for s, c in (
+        (503, "mark_unavailable"), (500, "internal"), (429, "rate_limited"), (409, "conflict"))]
+    ok = {"rfq_id": RFQ, "state": "armed"}
+    for answers, code, posts, declines in (
+        ([mark, ok], None, 2, 0), ([down, conflict], "trade_unknown", 2, 0), ([mark] * 3, "trade_unknown", 3, 0),
+        ([down, limited, limited], "trade_unknown", 3, 0), ([conflict], "conflict", 1, 1),
+    ):
+        session.calls.clear()
+        g = Gate(session, form=failover_form(client.address))
+        session.routes[("POST", f"/rfqs/{RFQ}/close/sign")] = list(answers)
+        b = tko.bid(client, RFQ, RATE, max_notional=CAP)
+        try:
+            tko.sign_award(client, RFQ, bid=b, max_notional=CAP)
+            got = None
+        except crx.CrxError as e:
+            got = e.gateway_code if code == "conflict" else e.code
+        assert (got, session.paths().count(f"/rfqs/{RFQ}/close/sign"), len(g.declined)) == (code, posts, declines)
+
+
 def test_a_signer_failure_is_declined(client, session, monkeypatch):
     g = Gate(session, form=failover_form(client.address))
     monkeypatch.setattr(client._signer, "sign_typed_data", lambda td: b"\x01" * 65)

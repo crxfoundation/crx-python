@@ -4,6 +4,7 @@ Once it went again, any answer but a 2xx reads as that 503: the gateway can hold
 import json
 import time
 
+import pytest
 import requests
 from eth_account import Account
 from eth_account.messages import encode_defunct
@@ -15,7 +16,7 @@ from crx._chain import Rpc
 from crx._http import Gateway, rest_message
 
 from . import test_takeover as tk
-from .conftest import WEEK, Clock, Pauses
+from .conftest import WEEK, Clock, Pauses, other_rfq
 from .test_money import Chain, balance_body, gate, item_row
 from .test_quote_trade import QID, RFQ, TXH, accepts, clock, venue  # noqa: F401 (fixtures)
 from .test_transport import http, js, server  # noqa: F401 (fixtures)
@@ -77,7 +78,38 @@ HELD_THEN = {  # the gateway holds the first send, answers it 503 service_restar
     "503 service_unavailable": (503, {"code": "service_unavailable", "error": "access cannot be checked now"}),
     "no answer": DROP,
 }
+RESENDS = [HELD_THEN["409 round_closed"], (410, {"code": "quote_expired", "error": "expired"}),
+           (409, {"code": "trade_stale", "details": {"trade_template": "?"}}),
+           (503, restarting_body(), {"Retry-After": "1"})]
+UNDECIDED = [  # the RFQ view, seconds past the quote end, the RFQ's events on GET /trades, the trade's status then
+    ({"status": "expired"}, 121, ["trade.refused"], "refused"),
+    ({"status": "expired"}, 121, ["rfq.expired"], "refused"),
+    ({"status": "expired"}, 121, ["trade.opened"], "open"),
+    ({"status": "expired"}, 121, ["trade.opened", "trade.final"], "open"),
+    ({"status": "expired"}, 121, ["trade.opened", "trade.retracted"], "pending"),
+    ({"status": "expired"}, -1, ["rfq.expired"], "refused"),
+    ({"status": "expired"}, 121, ["trade.opened", "trade.refused"], "refused"),
+    ({"status": "open"}, 121, ["trade.refused"], "refused"),
+    ({"status": "signing", "trade_status": "pending"}, 121, ["trade.refused"], "pending"),
+    ({"status": "cancelled"}, 120, ["rfq.cancelled"], "refused"),
+    ({"status": "cancelled"}, 119, ["rfq.cancelled"], "pending"),
+    ({"status": "cancelled"}, 121, ["trade.opened", "trade.retracted", "rfq.cancelled"], "pending"),
+    ((429, {"code": "rate_limited", "error": "busy"}), 121, ["trade.opened", "trade.refused"], "refused"),
+    ((429, {"code": "rate_limited", "error": "busy"}), 121, ["rfq.cancelled"], "pending"),
+    ({"status": "cancelled", "kind": "close"}, 121, ["rfq.cancelled"], "pending"),
+    ({"status": "cancelled"}, 121, ["rfq.cancelled", "trade.opened"], "open"),
+    ({"status": "cancelled"}, 121, ["trade.opened", "rfq.cancelled"], "open"),
+    ({"status": "expired"}, 121, ["trade.opened", "trade.retracted", "rfq.expired"], "refused"),
+    ({"status": "expired"}, -1, ["rfq.expired"], "open", "an open position"),
+    ({"status": "signing", "trade_status": "sending"}, 121, ["trade.refused"], "sending", "an open position"),
+]
 LOOPED = "0x" + "e1" * 32  # a close round whose posts always answer 503 service_restarting
+
+
+def held_position():
+    """A ``/positions`` row of the RFQ's trade: open, not final."""
+    return {"trade_id": "0x" + "20" * 32, "rfq_id": RFQ, "pair": "USD/MXN", "side": 1, "notional": "25000",
+            "rate": "18.5", "settlement": 1_790_000_000_000, "status": "open", "final": False}
 
 
 def outcome(call):
@@ -224,6 +256,93 @@ def test_a_post_that_answers_503_service_restarting_goes_again_and_a_refused_res
         q = c.quote("USD/MXN", "buy", 25_000, settles=WEEK)
         assert (outcome(lambda: c.trade(q).status), len(posts), posts[0] == posts[-1]) == ("open", 2, True), name
 
+    # No answer to the resend and no RFQ status ends the trade: GET /trades, read to its last page, does.
+    other = {"rfq_id": "0x" + "cd" * 32}
+    session.routes[("GET", "/positions")] = {"positions": []}
+    for n, (view, past, events, end, *held) in enumerate(UNDECIDED):
+        venue.reset()
+        route, posts = held_then(venue.accept, RESENDS[n % len(RESENDS)])
+        session.routes[("POST", PATH)] = lambda req, route=route: (
+            route(req) if "sig" in req["body"] else venue.accept(req))
+        session.routes[("GET", f"/rfqs/{RFQ}")] = venue.view
+        tape = []
+
+        def trades(req, tape=tape):
+            after = int(req["query"]["after"][0])
+            return {"trades": tape[after:after + 1000], "seq": min(max(len(tape), after), after + 1000)}
+
+        session.routes[("GET", "/trades")] = trades
+        c = make_client(clock=clock)
+        q = c.quote("USD/MXN", "buy", 25_000, settles=WEEK)
+        session.routes[("GET", f"/rfqs/{RFQ}")] = {"status": "open"}
+        assert c.trade(q, wait=0).status == "pending", n
+        sent = len(posts)
+        clock.t = q.rfq["quote_expiry_max"] + past
+        session.routes[("GET", f"/rfqs/{RFQ}")] = view
+        before = "sending" if end == "sending" else "pending"
+        assert c.trade(q, wait=0).status == before, n
+        with pytest.raises(crx.TradeUnknown, match="do not trade again; read GET /trades"):
+            c.trade(other_rfq(q), wait=0)
+        tape += [{"type": "rfq.expired", "data": other}] * 1000
+        assert c.trade(q, wait=0).status == before, n
+        if n in (2, 8):  # an open position before its event: provisional, also after rfq.expired or a served pending
+            tape += [{"type": "rfq.expired", "data": {"rfq_id": RFQ}}] if n == 2 else []
+            session.routes[("GET", "/positions")] = {"positions": [held_position()]}
+            for _ in range(2):
+                t = c.trade(q, wait=0)
+                assert (t.status, t.provisional, t.final) == ("open", True, False), n
+            session.routes[("GET", "/positions")] = {"positions": []}
+        if held:
+            session.routes[("GET", "/positions")] = {"positions": [held_position()]}
+        tape += [{"type": kind, "data": {"rfq_id": RFQ, "provisional": kind == "trade.opened"}}
+                 for kind in ["rfq.opened", *events]]
+        t = c.trade(q, wait=0)
+        assert (t.status, len(posts)) == (end, sent), (n, events)
+        assert t.provisional == (end == "open" and "trade.final" not in events), (n, events)
+        assert t.final == ("trade.final" in events), (n, events)
+        if held:
+            session.routes[("GET", "/positions")] = {"positions": []}
+        if held or end != "open" or t.final:
+            continue
+        # An open trade that is not final is read again: the tape takes it back, a position or the tape opens it.
+        for kind, rows, then in [(None, [], ("open", True, False)), ("trade.retracted", [], ("pending", False, False)),
+                                 (None, [held_position()], ("pending", False, False)),
+                                 ("trade.opened", [held_position()], ("open", True, False)),
+                                 ("trade.final", [], ("open", False, True))]:
+            tape += [{"type": kind, "data": {"rfq_id": RFQ, "provisional": True}}] if kind else []
+            session.routes[("GET", "/positions")] = {"positions": rows}
+            t = c.trade(q, wait=0)
+            assert ((t.status, t.provisional, t.final), len(posts)) == (then, sent), (n, kind)
+
+    # A restored tape refuses the cursor. The read from 0 fails, refuses the cursor again or does not advance:
+    # the trade stays pending, and the next read loses no event.
+    venue.reset()
+    route, posts = held_then(venue.accept, RESENDS[0])
+    session.routes[("POST", PATH)] = lambda req: route(req) if "sig" in req["body"] else venue.accept(req)
+    session.routes[("GET", f"/rfqs/{RFQ}")] = venue.view
+    c = make_client(clock=clock)
+    q = c.quote("USD/MXN", "buy", 25_000, settles=WEEK)
+    session.routes[("GET", f"/rfqs/{RFQ}")] = {"status": "open"}
+    assert c.trade(q, wait=0).status == "pending"
+    clock.t = q.rfq["quote_expiry_max"] + 121
+    session.routes[("GET", f"/rfqs/{RFQ}")] = {"status": "expired"}
+    past = (409, {"code": "conflict", "error": "past the tape", "details": {"field": "after"}})
+    noise = {"type": "rfq.expired", "data": other}
+    pages = [{"trades": [noise] * 3, "seq": 3},
+             past, (429, {"code": "rate_limited", "error": "busy"}, {"Retry-After": "60"}),
+             {"trades": [noise] * 1000, "seq": 1000}, past, {"trades": [noise] * 1000, "seq": 1000}, past,
+             past, {"trades": [noise] * 1000, "seq": 0},
+             {"trades": [{"type": "trade.opened", "data": {"rfq_id": RFQ}}], "seq": 5}]
+    read = []
+
+    def tape_page(req):
+        read.append(int(req["query"]["after"][0]))
+        return pages.pop(0)
+
+    session.routes[("GET", "/trades")] = tape_page
+    assert [c.trade(q, wait=0).status for _ in range(5)] == ["pending"] * 4 + ["open"]
+    assert (read, pages) == ([0, 3, 0, 0, 1000, 0, 1000, 1000, 0, 0], [])
+
     # The gateway queues the signed withdraw, then refuses the resend or gives no answer: the status decides.
     Chain(session)
     for name in ("429 rate_limited", "503 service_unavailable", "no answer"):
@@ -245,7 +364,9 @@ def test_a_post_that_answers_503_service_restarting_goes_again_and_a_refused_res
         return 503, restarting_body(), {"Retry-After": "1"}
 
     until = 0.0  # each row's end: 3 s after its start
-    session.routes[("GET", f"/rfqs/{LOOPED}")] = {"rfq_id": LOOPED, "status": "signing"}
+    # The first read of the round is refused: it reads as no view.
+    session.routes[("GET", f"/rfqs/{LOOPED}")] = [(403, {"code": "forbidden", "error": "no"}),
+                                                  {"rfq_id": LOOPED, "status": "signing"}]
     tk.Gate(session, form=tk.failover_form(c.address))
     b = tko.bid(c, tk.RFQ, tk.RATE)
     for name, path, call, posts, out in [
@@ -254,7 +375,13 @@ def test_a_post_that_answers_503_service_restarting_goes_again_and_a_refused_res
         ("close answer", f"/rfqs/{LOOPED}/close/answer",
          lambda: _close._post_quote(c, LOOPED, f"/rfqs/{LOOPED}/close/answer", {"rate": "5.4"}, QID, until), 3, None),
         ("close sign", f"/rfqs/{LOOPED}/close/sign", lambda: _close._post_sign(c, LOOPED, "0x01", "signing", until),
-         3, False),
+         2, False),
+        ("close sign, no readable answer, then a refusal", f"/rfqs/{LOOPED}/close/sign!",
+         lambda: _close._post_sign(c, LOOPED, "0x01", "signing", until), 2, True),
+        ("close sign, then a refusal", f"/rfqs/{LOOPED}/close/sign#",
+         lambda: _close._post_sign(c, LOOPED, "0x01", "signing", until), 2, True),
+        ("close sign, 503 mark_unavailable, then a refusal", f"/rfqs/{LOOPED}/close/sign%",
+         lambda: _close._post_sign(c, LOOPED, "0x01", "signing", until), 2, True),
         ("takeover sign", f"/rfqs/{tk.RFQ}/close/sign",
          lambda: tko.sign_award(c, tk.RFQ, bid=b, max_notional=tk.CAP), tko.SIGN_TRIES, STILL),
         ("close accept", f"/rfqs/{LOOPED}/accept", lambda: _close._accept_close(c, LOOPED, QID, until), 4, None),
@@ -264,7 +391,10 @@ def test_a_post_that_answers_503_service_restarting_goes_again_and_a_refused_res
          STILL),
     ]:
         sent.clear()
-        session.routes[("POST", path)] = restarted
+        session.routes[("POST", path.rstrip("#!%"))] = restarted if path[-1] not in "#!%" else (
+            lambda req: (sent.append(c._clock()), (409, {"code": "conflict"}))[1] if sent else
+            {"#": lambda a: a, "!": lambda a: (200, "?"),
+             "%": lambda a: (503, {"code": "mark_unavailable", "error": "no mark"})}[path[-1]](restarted(req)))
         until = c._clock() + 3
         assert (outcome(call), len(sent)) == (out, posts), name
         assert name in ("novation", "takeover sign") or max(sent) <= until, name
@@ -276,7 +406,7 @@ def test_a_post_that_answers_503_service_restarting_goes_again_and_a_refused_res
     assert (outcome(lambda: tko.bid(c, tk.RFQ, tk.RATE)), len(sent), max(sent) <= until) == (STILL, 4, True)
 
     # A session client: its sign-in meets the restart for 3 s, and the close signature's end is 0.5 s away.
-    # Nothing is posted, and the form reads as unsigned.
+    # Nothing is posted.
     clk = Clock(float(tk.T0))
     sc = make_client(clock=clk)
     sc._gw.login, sc._gw._mono, start = True, clk, clk()

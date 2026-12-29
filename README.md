@@ -130,7 +130,7 @@ If no quote arrives or the quote is refused after the deposit, request it again 
 | `ask(pair, side, notional, settles=)` | Opens an RFQ and returns at once, and `.quote()` on the result returns the winner after the 10 s window. |
 | `accept(quote)`, `trade(quote)` | Signs the trade, posts it once and waits up to `wait` for `open` or `refused`. |
 | `reject(quote)` | Sends nothing, and makes a later `accept()` on the quote's RFQ raise `quote_rejected`. |
-| `close_trade(trade_id, to=None)` | Closes an open trade with its counterparty, when the gateway offers it and picks the counterparty's answer; else a quote of another seat, or of the seat `to` names, takes over this seat's side. Waits up to `wait` for `closed` or `refused`. |
+| `close_trade(trade_id, to=None)` | Closes an open trade with its counterparty, when the gateway offers it and picks the counterparty's answer; else a quote of another seat, or of the seat `to` names, takes over this seat's side. Waits up to `wait` for `closed` or `refused`; `pending` means that the close can still take effect. |
 | `close_requests()`, `answer_close(request, rate)` | Yields each request of a counterparty to close a trade with this seat. `answer_close()` answers one; an answer the gateway picks closes the trade for both seats. |
 | `deposit(amount)` | Deposits USDC and waits up to `wait` for it to count in free collateral. On testnet, it first mints the test USDC the wallet lacks. |
 | `withdraw(amount=None)` | Withdraws USDC to the seat wallet, or all free collateral with no amount. |
@@ -158,7 +158,7 @@ If no quote arrives or the quote is refused after the deposit, request it again 
 - The time is sent as given, never moved. It must be at least the pair's shortest tenor (`tenor.min_secs`, 1 h on mainnet) plus 3 minutes from now, outside the next long close and within the longest tenor. Else `bad_request` names the next time that settles in `details["next_time"]`. A request sent again after a collateral refusal is checked again.
 - A missing `settles` (with no `expiry`) raises `bad_request`. So does any other value: a tenor (`"1M"`), an hour tenor (`"1H"`), a date (`"2026-12-18"`), a time with no timezone, a bool, or a number in milliseconds.
 
-`Quote.settles_at` is the settlement time, `Quote.expires_at` the quote end, and `Quote.closes_at` the last time to accept (120 s after the request). `accept()` signs only a premium within the market's `max_premium_bps`.
+`Quote.settles_at` is the settlement time, `Quote.expires_at` the quote end, and `Quote.closes_at` the last time to accept (120 s after the request). A signed accept can still open a trade until 120 s after `Quote.rfq["quote_expiry_max"]` (Unix seconds), which can be later than `expires_at`. `accept()` signs only a premium within the market's `max_premium_bps`.
 
 `Trade.status` is `open` or `refused`, or `sending` or `pending` when `wait` ends first. `Deposit.status` is `credited` or `pending`, and `Deposit.counted` is true once the deposit counts in free collateral. `Withdraw.status` is `sending`, `pending` or `accepted` while in progress, and `paid`, `partial`, `refused` or `returned` when final.
 
@@ -428,16 +428,17 @@ Every error is a `crx.CrxError`. Branch on `.code`. Show `str(e)`: on a gateway 
 | `not_whitelisted`, `seat_not_ready` | Finish onboarding the seat. |
 | `seat_cannot_sign` | Use an EOA or MPC address. A contract wallet cannot sign trades. |
 | `market_paused` | Wait until `markets()` shows the pair live. |
+| `platform_paused` | Trading is paused. Request a new quote later. |
 | `below_min`, `above_max` | Change the notional. From `withdraw()` with no amount, free collateral is under 1 USDC. |
 | `insufficient_collateral` | Deposit more, or withdraw at most `details["free"]` when `withdraw()` raised it. |
 | `no_quotes`, `rfq_cancelled`, `quote_expired`, `quote_rejected`, `quote_not_yours`, `rate_out_of_band` | Request a new quote. `rfq_cancelled.reason` names why. |
-| `mark_unavailable` | Request a new quote, or call `withdraw()` again later. |
-| `service_unavailable` | Call again later, or request a new quote. |
+| `mark_unavailable` | From `accept()`, after a signed accept: call it again with the same quote until the trade reads `open` or `refused`. Request a new quote only when it reads `refused`. When nothing was signed, request a new quote later. From `withdraw()`: call it again later. |
+| `service_unavailable` | From `accept()`, after a signed accept: the trade may still open. Call it again with the same quote until the trade reads `open` or `refused`, before you accept another quote. Else call again later. |
 | `own_round_open` | Wait until the seat's last round closes. |
 | `quote_dropped` | Pass `.best`, the best live quote on the same RFQ, to `accept()` when it is not `None`. |
-| `trade_unknown` | Do not trade again. Read `positions()` after the time the message names. |
+| `trade_unknown` | Do not trade again. `accept()` with the first quote reads its trade and signs nothing. After a restart, read `trades()` or `positions()` after the time the message names, 120 s after the RFQ's `quote_expiry_max`. |
 | `earlier_outcome` | Read the earlier call's answer in `details`, then call again. |
-| `quote_lost`, `quote_window_closed`, `leg_id_taken` | Quote again, or quote the next RFQ. `quote_lost.reason` is `another_maker`, `expired`, `cancelled`, `dropped` or `timeout`. |
+| `quote_lost`, `quote_window_closed`, `leg_id_taken` | Quote again, or quote the next RFQ. `quote_lost.reason` is `another_maker`, `expired`, `cancelled`, `dropped` or `timeout`. After `timeout` the quote can still be accepted: call `confirm()` again, or read `GET /trades`. |
 | `leg_live` | Quote again, or call `drop_quote(rfq, leg_id=err.leg_id)`. |
 | `quote_format_outdated` | Update the SDK. |
 | `pq_signature_required` | Pass `pq_key_file=` and bind the key with `bind_pq_key()`. |
@@ -448,7 +449,7 @@ Every error is a `crx.CrxError`. Branch on `.code`. Show `str(e)`: on a gateway 
 | `already_accepted` | The taker accepted before the drop. Call `confirm()`. |
 | `unknown_or_ended` | The RFQ ended. Nothing to drop. |
 | `deposit_failed`, `bad_answer` | Read `balance()` before the next deposit or call. |
-| `withdraw_in_progress`, `trade_in_flight` | Withdraw again once the earlier withdraw is paid, or the opening trade has an answer. |
+| `withdraw_in_progress`, `trade_in_flight` | Withdraw again once the earlier withdraw is paid, or the opening trade has an answer. `trade_in_flight` on an accept: this accept opened no trade. Request a new quote once the trade in progress has an answer. |
 | `withdraw_unknown` | Call `withdraw()` with the same amount to read it. |
 | `viewer_cap` | Remove one of the 5 viewers first. |
 | `refused_to_sign` | Read the message. The SDK signed nothing. |

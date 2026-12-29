@@ -399,6 +399,69 @@ def test_quote_live_quotes_new_rfqs_and_returns_the_trade(maker, gw, session, cl
     assert len(gw.bodies) == 1 and deletes(session) == []
 
 
+MINE, THEIRS = object(), "0x" + "77" * 32  # this quote's own id, another maker's
+ENDS = [  # the RFQ view, seconds past the quote end, the RFQ's events on GET /trades, how confirm() ends
+    ("expired", 0, [], "timeout"),
+    ("expired", 0, [("rfq.expired", {})], "expired"),
+    ("expired", 0, [("rfq.accepted", {"quote_id": MINE})], "won"),
+    ("expired", 0, [("rfq.expired", {}), ("rfq.accepted", {"quote_id": MINE})], "won"),
+    ("expired", 0, [("rfq.accepted", {"quote_id": MINE}), ("trade.opened", {"provisional": True})], "open"),
+    ("expired", 0, [("rfq.accepted", {"quote_id": MINE}), ("trade.refused", {})], "refused"),
+    ("expired", 0, [("rfq.accepted", {"quote_id": THEIRS})], "expired"),
+    ("expired", 0, [("quote.expired", {"quote_id": MINE})], "expired"),
+    ("expired", 0, [("quote.expired", {"quote_id": THEIRS}), ("quote.dropped", {"leg_id": THEIRS})], "timeout"),
+    ("cancelled", 0, [("rfq.expired", {})], "cancelled"),
+    ("cancelled", 119, [("rfq.cancelled", {})], "timeout"),
+    ("cancelled", 120, [("rfq.cancelled", {})], "cancelled"),
+    ("accepted", 0, [], "timeout"),
+    ("accepted", 0, [("rfq.expired", {})], "another_maker"),
+    ("quoted", 0, [], "dropped"),  # the RFQ still takes quotes, so it holds no accept
+]
+
+
+def test_a_quote_on_an_ended_rfq_reads_lost_only_after_the_tape_says_so(session, health, tmp_path):
+    for n, (status, past, events, how) in enumerate(ENDS):
+        clock = Clock(T0)
+        c = new_maker(session, health, tmp_path / str(n), clock)
+        gw = Gateway(session, clock)
+        q = c.send_quote(_maker.rfq_of(frame(), 7), "5.41")
+        gw.end(status)
+        clock.t = max(T0, q.expires_at.timestamp() + past if past else T0)
+        noise = [{"type": "rfq.expired", "data": {"rfq_id": OTHER}}] * 1000  # the RFQ's events are on page 2
+        rows = noise + [{"type": kind, "data": {"rfq_id": RFQ, **{k: q.quote_id if v is MINE else v
+                                                                 for k, v in d.items()}}} for kind, d in events]
+        reads = []
+
+        def trades(req, rows=rows, reads=reads):
+            after = int(req["query"]["after"][0])
+            reads.append(after)
+            return tape(rows[after - 7:after - 7 + 1000], min(7 + len(rows), after + 1000))
+        session.routes[("GET", "/trades")] = trades
+        won = {"won": "pending", "open": "open", "refused": "refused"}.get(how)
+        if won:
+            t = c.confirm(q, timeout=0, wait=0)
+            assert (t.status, t.provisional) == (won, won == "open"), n
+        else:
+            with pytest.raises(crx.QuoteLost) as ei:
+                c.confirm(q, timeout=0)
+            assert ei.value.reason == how, n
+        assert reads == ([] if status == "quoted" else [7, 1007] * (2 if won else 1)), n
+
+    # quote_live() follows a quote whose RFQ ended until the tape names its end.
+    clock = Clock(T0)
+    c = new_maker(session, health, tmp_path / "live", clock)
+    gw, lines = Gateway(session, clock), []
+    live_tape(session)
+
+    def price(r):
+        gw.ended = True
+        return "5.41"
+    post = gw.post
+    session.routes[("POST", f"/rfqs/{RFQ}/quotes")] = lambda req: (post(req), gw.end("expired"))[0]
+    assert c.quote_live(price, seconds=700, log=lines.append) == []
+    assert body(lines)[-1] == "not dropped 0xa1a1a1a1 read positions()"
+
+
 def test_drop_quote_ends_the_leg_and_the_next_quote_takes_a_new_one(maker, gw, session):
     sent = maker.send_quote(_maker.rfq_of(frame(), 7), "5.41")
     d = maker.drop_quote(sent)

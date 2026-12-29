@@ -23,6 +23,11 @@ def fault_after(take, fault):
             raise requests.ConnectionError("connection reset by peer")
         if fault == "mark_unavailable":
             return (503, {"code": "mark_unavailable", "error": "no mark", "details": {"pair": "USD/MXN"}})
+        if fault == "rate_out_of_band":
+            return (503, {"code": "rate_out_of_band", "error": "out of band"})
+        if fault.startswith("service_unavailable"):
+            return (409 if fault.endswith("409") else 503,
+                    {"code": "service_unavailable", "error": "service temporarily unavailable"})
         return (502, "<html>bad gateway</html>")
     return route
 
@@ -50,16 +55,23 @@ def first_trade(c, q):
     try:
         return c.trade(q, wait=30).status
     except crx.CrxError as e:
+        assert not isinstance(e, crx.ServiceUnavailable) or "may still open; do not trade again" in str(e)
         return type(e)
 
 
-@pytest.mark.parametrize("fault, first", [("timeout", "sending"), ("mark_unavailable", crx.MarkUnavailable)],
-                         ids=["timeout", "mark_unavailable"])
+@pytest.mark.parametrize("fault, first", [("timeout", "sending"), ("mark_unavailable", crx.MarkUnavailable),
+                                          ("rate_out_of_band", crx.RateOutOfBand),
+                                          ("service_unavailable", crx.ServiceUnavailable),
+                                          ("service_unavailable 409", crx.ServiceUnavailable)],
+                         ids=["timeout", "mark_unavailable", "rate_out_of_band", "service_unavailable",
+                              "service_unavailable_409"])
 def test_trade_retry_after_a_fault_signs_and_posts_nothing(make_client, venue, session, clock, fault, first):
-    """After a read timeout the first call reads ``sending``; after 503 mark_unavailable it raises, and the gateway
-    may keep the round. The retry signs and posts nothing."""
+    """After a read timeout the first call reads ``sending``; after a refusal with one of these codes it raises, and the
+    gateway may keep the round. Another quote is not signed. The retry signs and posts nothing."""
     c, q = faulted_quote(make_client, venue, session, clock, fault)
     assert first_trade(c, q) == first
+    with pytest.raises(crx.TradeUnknown):
+        c.trade(other_rfq(q), wait=0)
     t = c.trade(q, wait=30)
     assert t.status == "sending" and (t.rfq_id, t.quote_id) == (RFQ, QID)
     (body,) = accepts(session)

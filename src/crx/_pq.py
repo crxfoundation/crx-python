@@ -20,12 +20,11 @@ from eth_utils import keccak
 
 from .errors import ConfigError
 
-PACKAGE = "crx-python"
 ALG = "ML-DSA-65"
 PUBLIC_KEY_LEN = 1952
 SIGNATURE_LEN = 3309
 MIN_CRYPTOGRAPHY = 48
-NEEDS_EXTRA = f'ML-DSA-65 needs cryptography {MIN_CRYPTOGRAPHY} or later: pip install "{PACKAGE}[pq]"'
+NEEDS_EXTRA = f'ML-DSA-65 needs cryptography {MIN_CRYPTOGRAPHY} or later: pip install "cryptography>={MIN_CRYPTOGRAPHY}"'
 CTX_SIGN_IN = b"crx/sign-in/v1"
 CTX_KEY_BINDING = b"crx/key-binding/v1"
 HEADER = "x-crx-pq-sig"
@@ -48,8 +47,8 @@ class PqKey(NamedTuple):
 
 
 def mldsa() -> Any:
-    """Return cryptography's ML-DSA module. Raise ConfigError naming the ``pq`` extra when cryptography is older
-    than 48."""
+    """Return cryptography's ML-DSA module. Raise ConfigError naming the install command when cryptography is
+    older than 48."""
     module = None
     try:
         import cryptography
