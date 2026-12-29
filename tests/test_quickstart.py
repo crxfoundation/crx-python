@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 import re
 import runpy
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -121,6 +122,9 @@ EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "quickstart.py"
 
 def test_the_example_calls_the_client_within_its_signatures(monkeypatch, capsys):
     c = mock.create_autospec(crx.Client, instance=True)
+    settles = datetime.now(timezone.utc) + timedelta(hours=3)
+    c.market.return_value = SimpleNamespace(next_valid_end=lambda after: settles, max_tenor_s=86_400, paused=False)
+    c.next_check.return_value = settles
     c.deposit.return_value = SimpleNamespace(status="credited", counted=True)
     c.balance.return_value = SimpleNamespace(free=Decimal("100.000000"))
     c.quote.return_value = SimpleNamespace(pair="USD/MXN", side="buy", notional=Decimal("100"), rate=Decimal("18.4521"),
@@ -138,7 +142,8 @@ def test_the_example_calls_the_client_within_its_signatures(monkeypatch, capsys)
     monkeypatch.setattr(crx, "Client", client)
     runpy.run_path(str(EXAMPLE), run_name="__main__")
     assert made == [{"network": "mainnet", "allow_mainnet": True}]
-    assert [name for name, *_ in c.mock_calls] == ["deposit", "balance", "quote", "accept", "positions", "withdraw"]
-    assert c.deposit.call_args == mock.call(100) and c.withdraw.call_args == mock.call(50)
-    assert c.quote.call_args.args == ("USD/MXN", "buy", 100)
-    assert capsys.readouterr().out.splitlines()[0] == "Validated 100.000000"
+    assert [name for name, *_ in c.mock_calls] == ["market", "deposit", "balance", "quote", "accept", "positions",
+                                                  "next_check"]
+    assert c.deposit.call_args == mock.call(100)
+    assert c.quote.call_args == mock.call("USD/MXN", "buy", 100, settles=settles)
+    assert capsys.readouterr().out.splitlines()[1] == "Validated 100.000000"
