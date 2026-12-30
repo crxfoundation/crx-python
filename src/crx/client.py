@@ -21,7 +21,7 @@ from eth_utils import is_checksum_address, is_hex_address, to_checksum_address
 
 from . import _eip712 as e7
 from ._bind import Binder, read_later
-from ._chain import GATEWAY_PATH, Rpc, TxLog, send_tx
+from ._chain import GATEWAY_PATH, Rpc, TxLog, send_tx, slot
 from . import _env
 from ._http import Gateway
 from ._keys import _read_key_file, load_account
@@ -1484,6 +1484,13 @@ class Client:
         hashes = []
         held = self._rpc.int("eth_call", {"to": token, "data": e7.calldata(
             "balanceOf(address)", ["address"], [to_checksum_address(self.address)])}, "latest")
+        if len(want) > 1 or held < raw:
+            # A repeat can require approval or minting before its final call.
+            previous = slot(self._rpc, self._txlog, c["chain_id"], self.address, *want[-1], "deposit",
+                            self._sleep, probe=True)
+            if isinstance(previous, str):
+                status, counted = self._deposit_counted(previous, wait, amount)
+                return self._deposited(amount, [previous], status, counted)
         if held < raw and mint and c["chain_id"] in TESTNET_CHAIN_IDS:
             hashes.append(self._send("mint", token, e7.calldata(
                 "mint(address,uint256)", ["address", "uint256"], [to_checksum_address(self.address), raw - held])))

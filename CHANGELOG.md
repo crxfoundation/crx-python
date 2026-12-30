@@ -2,6 +2,7 @@
 
 ## 0.7.0 (unreleased)
 
+- a repeated call returns the transaction that already landed
 - `crx.guard` and the `crx-guardian` command run a price guardian in one line: each pass compares every manual price in its wait with the firm's own price (a number, a URL or a function) and cancels a price whose gap passes the tolerance, with a reason that names both prices, the gap and the tolerance. Test venue by default; `live=True` or `--live` for Live; `dry_run` sends nothing.
 - `crx.guard` gives the time of the CRX price to a price function that needs a second argument, and to a price URL that holds `{time}` (Unix seconds). A function that takes the pair alone and a URL without `{time}` get the same call as before. `Proposal.price_time` is new: the settlement time of a fixing or a trade price; the proposal time of a steward mark or a final price.
 - `Guardian` and `crx.guard` name four more pairs: EUR/USD, USD/INR, USD/PHP and BTC/USD. A price function or URL that serves every pair is now called for these pairs too.

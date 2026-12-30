@@ -215,28 +215,34 @@ class TxLog:
     def rows(self) -> list[dict]:
         try:
             rows = json.loads(self.path.read_text())
-        except (OSError, ValueError):
+        except FileNotFoundError:
             return []
-        return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+        except (OSError, ValueError):
+            raise TxFailed("Cannot read the transaction log. Nothing sent.") from None
+        if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+            raise TxFailed("Cannot read the transaction log. Nothing sent.")
+        return rows
 
     def at(self, chain_id: int, sender: str, nonce: int) -> list[dict]:
         """Return the rows of ``sender`` at ``nonce`` on ``chain_id``, oldest first."""
         return [r for r in self.rows() if r.get("chain_id") == chain_id and r.get("nonce") == nonce
                 and str(r.get("from", "")).lower() == sender.lower()]
 
-    def add(self, row: dict) -> None:
-        """Append ``row`` under a file lock. Drop the sender's lower nonces and keep ``KEEP`` rows."""
-        def done(r: dict) -> bool:
-            return (r.get("chain_id") == row["chain_id"] and str(r.get("from", "")).lower() == row["from"].lower()
-                    and isinstance(r.get("nonce"), int) and r["nonce"] < row["nonce"])
+    def matching(self, chain_id: int, sender: str, to: str, data: str) -> list[dict]:
+        return [r for r in self.rows() if r.get("chain_id") == chain_id and isinstance(r.get("nonce"), int)
+                and str(r.get("from", "")).lower() == sender.lower()
+                and str(r.get("to", "")).lower() == to.lower() and str(r.get("data", "")).lower() == data.lower()
+                and isinstance(r.get("hash"), str)]
 
+    def add(self, row: dict, *, refused: bool = False) -> None:
+        """Record a send before submission or remove a refused attempt under the same lock."""
         folder = self.path.parent
         try:
             made = not folder.is_dir()
             folder.mkdir(parents=True, exist_ok=True, mode=0o700)
             lock = os.open(folder / f"{self.path.name}.lock", os.O_RDWR | os.O_CREAT, 0o600)
         except OSError:
-            return
+            raise TxFailed("Cannot open the transaction log. Nothing sent.") from None
         try:
             st = folder.stat()
             if ((self.own_dir or made) and hasattr(os, "getuid") and st.st_uid == os.getuid()
@@ -248,7 +254,11 @@ class TxLog:
         try:
             if fcntl is not None:
                 fcntl.flock(lock, fcntl.LOCK_EX)
-            rows = [r for r in self.rows() if not done(r)] + [row]
+            rows = self.rows()
+            if refused:
+                rows = [r for r in rows if r != row]
+            else:
+                rows.append(row)
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(fd, "w") as f:
                 if hasattr(os, "fchmod"):
@@ -262,6 +272,7 @@ class TxLog:
                 os.unlink(tmp)
             except OSError:
                 pass
+            raise TxFailed("Cannot save the transaction log. Nothing sent.") from None
         finally:
             os.close(lock)  # releases the flock
 
@@ -298,13 +309,8 @@ def is_pending(rpc: Rpc, sender: str, nonce: int, tx: Any) -> bool:
         return False
 
 
-def own(
-    rpc: Rpc, log: TxLog | None, chain_id: int, sender: str, nonce: int, to: str, data: str,
-) -> tuple[dict[str, int], int, list[str]] | None:
-    """Find the SDK's own pending tx at ``nonce`` for ``to`` and ``data``: (fees, send time, hashes) or None."""
-    rows = [r for r in (log.at(chain_id, sender, nonce) if log is not None else [])
-            if str(r.get("to", "")).lower() == to.lower() and str(r.get("data", "")).lower() == data.lower()]
-    hashes = [r["hash"] for r in rows if isinstance(r.get("hash"), str)]
+def own(rpc: Rpc, rows: list[dict], sender: str, nonce: int) -> tuple[dict[str, int], int] | None:
+    """Return fees and send time only for a matching tx still pending at this nonce."""
     for r in reversed(rows):
         try:
             if "maxFeePerGas" in r:
@@ -315,33 +321,72 @@ def own(
         except (KeyError, TypeError, ValueError):
             continue
         if min(old.values()) >= 0 and is_pending(rpc, sender, nonce, r.get("hash")):
-            return old, sent, hashes
+            return old, sent
     return None
+
+
+def landed(rpc: Rpc, what: str, hashes: list[str]) -> str | None:
+    """Only one transaction at this nonce can have a receipt."""
+    for h in reversed(hashes):
+        try:
+            receipt = rpc("eth_getTransactionReceipt", h)
+        except (RpcError, CrxError):
+            continue
+        status = receipt_status(receipt)
+        if status is not None and str(receipt.get("transactionHash", h)).lower() == h.lower():
+            return h if status == 1 else None
+    raise SendUnknown(f"{what} tx {hashes[-1]}. {UNKNOWN_LINE}",
+                      details={"step": what, "tx": hashes[-1], "txs": hashes})
 
 
 def slot(
     rpc: Rpc, log: TxLog | None, chain_id: int, sender: str, to: str, data: str, what: str,
-    sleep: Callable[[float], None], held: int | None = None,
-) -> tuple[int, dict[str, int] | None, list[str], bool]:
-    """Return (nonce, old fees, replaced hashes, waited) for the next tx.
+    sleep: Callable[[float], None], held: int | None = None, prior: list[str] | None = None, *, probe: bool = False,
+) -> str | tuple[int, dict[str, int] | None, list[str], bool]:
+    """Return the mined hash or (nonce, old fees, replaced hashes, waited) for the next tx.
 
     A pending tx at the next nonce, or at ``held``, gets ``STUCK_S`` to mine. After that, the SDK replaces
     only its own tx with the same ``to`` and ``data``. Any other raises ``TxFailed`` and nothing is sent.
     """
     deadline = None
+    floor = held
+    watching: dict[int, list[str]] = {held: list(prior)} if held is not None and prior else {}
     while True:
         latest = rpc.int("eth_getTransactionCount", sender, "latest")
         pending = rpc.int("eth_getTransactionCount", sender, "pending")
-        if pending <= latest and latest != held:
-            return pending, None, [], deadline is not None
-        hit = own(rpc, log, chain_id, sender, latest, to, data)
+        free = pending <= latest and latest != held
+        if floor is None and free and not probe:
+            return pending, None, [], False
+        if floor is None:
+            floor = latest
+        rows = log.matching(chain_id, sender, to, data) if log is not None else []
+        for row in rows:
+            n = row["nonce"]
+            if n >= floor and (probe or n < max(latest, pending) or n == held or n in watching):
+                hashes = watching.setdefault(n, [])
+                if row["hash"] not in hashes:
+                    hashes.append(row["hash"])
+        # A pending count can lag behind the recorded deposit. Poll once before starting an approval.
+        if probe and watching and deadline is None:
+            free = False
+        # A single block can consume several pending nonces.
+        for n in sorted(watching):
+            if n < latest or free:
+                mined = landed(rpc, what, watching.pop(n))
+                if mined is not None:
+                    return mined
+        floor = latest
+        if free or (probe and not watching):
+            return pending, None, [], True
+        hashes = watching.get(latest, [])
+        hit = None if probe else own(rpc, [r for r in rows if r["nonce"] == latest], sender, latest)
         if hit is not None and wall() - hit[1] >= STUCK_S:
-            return latest, hit[0], hit[2], deadline is not None
+            return latest, hit[0], hashes, deadline is not None
         if deadline is None:
             deadline = time.monotonic() + STUCK_S
         elif time.monotonic() >= deadline:
             if hit is not None:
-                return latest, hit[0], hit[2], True
+                return latest, hit[0], hashes, True
             raise TxFailed(f"{what} not sent: a transaction from this wallet is pending at nonce {latest}; "
                            "it must confirm before this step can be sent.", details={"step": what, "nonce": latest})
         sleep(getattr(rpc, "poll_s", POLL_S))
@@ -378,8 +423,12 @@ def send_tx(
 
     limit = check()
     held = None
+    prior = []
     for attempt in (1, 2):
-        nonce, old, replaced, waited = slot(rpc, log, chain_id, sender, to, data, what, sleep, held)
+        result = slot(rpc, log, chain_id, sender, to, data, what, sleep, held, prior)
+        if isinstance(result, str):
+            return result
+        nonce, old, replaced, waited = result
         if waited:
             limit = check()  # the chain moved while the send waited
         fee = fees(rpc, old)
@@ -395,9 +444,16 @@ def send_tx(
             }
         )
         raw = "0x" + bytes(signed.raw_transaction).hex()
+        if log is not None:
+            row = {"chain_id": chain_id, "from": sender, "nonce": nonce, "hash": "0x" + bytes(signed.hash).hex(),
+                   "to": to_checksum_address(to), "data": data, **fee, "time": int(wall())}
+            prior = [r["hash"] for r in log.matching(chain_id, sender, to, data) if r["nonce"] == nonce]
+            log.add(row)
         try:
             tx = rpc("eth_sendRawTransaction", raw)
         except RpcError as e:
+            if log is not None and row["hash"] not in prior and "already known" not in str(e.error).lower():
+                log.add(row, refused=True)
             if not underpriced(e.error):
                 raise TxFailed(f"{what} not sent: {clean(e.error, 160)}", details={"step": what}) from None
             if old is not None:
@@ -412,9 +468,6 @@ def send_tx(
         except (NetworkError, BadAnswer, ServerError):
             # The node may hold the tx without an answer, so track it by its own hash.
             tx = "0x" + bytes(signed.hash).hex()
-        if log is not None:
-            log.add({"chain_id": chain_id, "from": sender, "nonce": nonce, "hash": "0x" + bytes(signed.hash).hex(),
-                     "to": to_checksum_address(to), "data": data, **fee, "time": int(wall())})
         break
     watch = [tx] + [h for h in replaced if h.lower() != str(tx).lower()]
     deadline = time.monotonic() + wait_s

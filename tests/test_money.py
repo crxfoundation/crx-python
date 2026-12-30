@@ -98,6 +98,65 @@ def test_deposit_mints_approves_deposits(make_client, session, health, account):
     assert body == {"chain": "avax-fuji", "amount": "1000"}
 
 
+@pytest.mark.parametrize("case", ["direct", "approval", "stale", "jump", "interrupted", "underpriced", "unknown", "reverted", "storage"])
+def test_a_repeated_call_returns_the_transaction_that_already_landed(make_client, session, health, account, case):
+    """a repeated call returns the transaction that already landed"""
+    class PendingChain(Chain):
+        def send(self, params):
+            if case == "underpriced" and self.sent:
+                mine(0)
+                return {"__error__": {"message": "replacement transaction underpriced"}}
+            self.sent.append(params[0])
+            if case == "interrupted":
+                raise InterruptedError
+            return "0x" + keccak(hexstr=params[0]).hex()
+
+    chain = PendingChain(session, held=10**12)
+    deposit_route(session, health, account, 1000 * 10**6, approve=False)
+    session.rpc["eth_getTransactionReceipt"] = None
+
+    def interrupt(_):
+        raise InterruptedError
+
+    client = make_client()
+    if case == "storage":
+        client._txlog.path.mkdir(parents=True)
+        with pytest.raises(crx.TxFailed):
+            client.deposit(1000, mint=False)
+        assert not chain.sent
+        return
+    client._sleep = interrupt
+    with pytest.raises(InterruptedError):
+        client.deposit(1000, mint=False)
+    first = "0x" + keccak(hexstr=chain.sent[0]).hex()
+    money_view(session, account, chain, "deposit", tx=first)
+    if case in ("approval", "stale"):
+        deposit_route(session, health, account, 1000 * 10**6, approve=True)
+    if case != "underpriced":
+        latest = "0x6" if case == "jump" else "0x7"
+        pending = iter(["0x7", "0x8"] if case == "stale" else ["0x8"])
+        session.rpc["eth_getTransactionCount"] = lambda p: latest if p[1] == "latest" else next(pending, "0x8")
+    session.rpc["eth_getTransactionByHash"] = lambda p: (
+        {"from": account.address, "nonce": "0x7", "blockNumber": None} if p == [first] else None)
+
+    def mine(_):
+        session.rpc["eth_getTransactionCount"] = "0x8"
+        if case != "unknown":
+            session.rpc["eth_getTransactionReceipt"] = lambda p: {
+                "status": "0x0" if case == "reverted" and p == [first] else "0x1"}
+
+    restarted = make_client()
+    restarted._sleep = mine
+    if case == "unknown":
+        with pytest.raises(crx.SendUnknown) as exc:
+            restarted.deposit(1000, mint=False, wait=0)
+        assert exc.value.tx == first and len(chain.sent) == 1
+        return
+    result = restarted.deposit(1000, mint=False, wait=0)
+    assert len(chain.sent) == (2 if case == "reverted" else 1)
+    assert result.txs == ["0x" + keccak(hexstr=chain.sent[-1]).hex()]
+
+
 def test_deposit_with_no_receipt_is_send_unknown_and_sends_once(make_client, session, health, account, monkeypatch):
     """With no receipt after 300 s the deposit may still be mined, so the error is SendUnknown with its hash."""
     chain = Chain(session, held=10**12)
