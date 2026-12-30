@@ -126,13 +126,13 @@ If no quote arrives or the quote is refused after the deposit, request it again 
 | `markets()` | Lists each pair with its session, pause state, notional limits and premium cap, with no key. |
 | `market(pair)` | Returns one pair, or raises `market_paused` when this network does not offer it. |
 | `next_check()` | Returns the time of the next hourly check, UTC, with no request. |
-| `quote(pair, side, notional, settles=)` | Opens an RFQ and returns one firm quote after the 10 s window. |
-| `ask(pair, side, notional, settles=)` | Opens an RFQ and returns at once, and `.quote()` on the result returns the winner after the 10 s window. |
+| `quote(pair, side, notional, settles=)` | Opens an RFQ and returns one firm quote when quoting closes, usually 5 to 10 s after the request. |
+| `ask(pair, side, notional, settles=)` | Opens an RFQ and returns at once, and `.quote()` on the result returns the winner when quoting closes, usually 5 to 10 s after the request. |
 | `accept(quote)`, `trade(quote)` | Signs the trade, posts it once and waits up to `wait` for `open` or `refused`. |
 | `reject(quote)` | Sends nothing, and makes a later `accept()` on the quote's RFQ raise `quote_rejected`. |
-| `close_trade(trade_id, to=None)` | Closes an open trade with its counterparty, when the gateway offers it and picks the counterparty's answer; else a quote of another seat, or of the seat `to` names, takes over this seat's side. Waits up to `wait` for `closed` or `refused`; `pending` means that the close can still take effect. |
+| `close_trade(trade_id, to=None, limit=None)` | Closes an open trade with its counterparty, when the gateway offers it and picks the counterparty's answer; else a quote of another seat, or of the seat `to` names, takes over this seat's side. `limit` is the worst close rate this seat takes: the lowest on a buy, the highest on a sell. Past it, nothing is signed (`refused_to_sign`). Waits up to `wait` for `closed` or `refused`; `pending` means that the close can still take effect. |
 | `close_requests()`, `answer_close(request, rate)` | Yields each request of a counterparty to close a trade with this seat. `answer_close()` answers one; an answer the gateway picks closes the trade for both seats. |
-| `deposit(amount)` | Deposits USDC and waits up to `wait` for it to count in free collateral. On testnet, it first mints the test USDC the wallet lacks. |
+| `deposit(amount)` | Deposits USDC and waits up to `wait` for it to count in free collateral. A call after an earlier deposit has landed deposits again: after an error or a restart, read `balance()` first. On testnet, it first mints the test USDC the wallet lacks. |
 | `withdraw(amount=None)` | Withdraws USDC to the seat wallet, or all free collateral with no amount. |
 | `balance()` | Returns collateral, free collateral, margin and withdraw state. |
 | `positions()` | Lists open positions with entry price, mark price, mark time and unrealized P&L. The mark and the P&L are `None` with no mark. |
@@ -210,7 +210,7 @@ c.quote_live(lambda rfq: "18.49" if rfq.pair == "USD/MXN" else None, seconds=600
 
 `rfqs()`: a seat with no collateral receives no RFQ. `only=` (an `Ask` or an RFQ id) yields that RFQ alone. `after=` (an `Rfq.seq`) starts after that RFQ. With `recover_restore=True`, a cursor that the gateway refuses after a service restore restarts the stream from the start of the tape, once per stream; a second refusal raises `conflict`. The stream ends after `wait=` seconds or when `stop=` is set, and by default never ends.
 
-`send_quote()`: normal RFQs take quotes for 10 seconds. The taker receives one quote. The SDK signs a premium of 0 and the settlement in `rfq.expiry`. Pass `premium_bps=` or `expiry=` (a datetime, unix ms or a timedelta bound) when the rate prices other terms. The call waits until the RFQ's `closes_at` for a new deposit to count. The quote binds the seat until the RFQ's `quote_expiry_max` or a `drop_quote()`. Nothing is signed after the accept. A later quote on the same RFQ replaces the earlier one.
+`send_quote()`: normal RFQs usually take quotes for 5 to 10 seconds. The taker receives one quote. The SDK signs a premium of 0 and the settlement in `rfq.expiry`. Pass `premium_bps=` or `expiry=` (a datetime, unix ms or a timedelta bound) when the rate prices other terms. The call waits until the RFQ's `closes_at` for a new deposit to count. The quote binds the seat until the RFQ's `quote_expiry_max` or a `drop_quote()`. Nothing is signed after the accept. A later quote on the same RFQ replaces the earlier one.
 
 `quote_live()`: `price(rfq)` returns a rate with at most 6 decimals, or `None` to pass. `log=` takes one line per event (default `print`).
 
@@ -471,7 +471,7 @@ Every error is a `crx.CrxError`. Branch on `.code`. Show `str(e)`: on a gateway 
 | `unknown_or_ended` | The RFQ ended. Nothing to drop. |
 | `deposit_failed`, `bad_answer` | Read `balance()` before the next deposit or call. |
 | `withdraw_in_progress`, `trade_in_flight` | Withdraw again once the earlier withdraw is paid, or the opening trade has an answer. `trade_in_flight` on an accept: this accept opened no trade. Request a new quote once the trade in progress has an answer. |
-| `withdraw_unknown` | Call `withdraw()` with the same amount to read it. |
+| `withdraw_unknown` | Call `withdraw()` with the same amount to read it. After a restart, that call signs a new withdrawal: read `balance()` first. |
 | `viewer_cap` | Remove one of the 5 viewers first. |
 | `refused_to_sign` | Read the message. The SDK signed nothing. |
 | `tx_failed` | Read the message. |
@@ -494,7 +494,7 @@ Every error is a `crx.CrxError`. Branch on `.code`. Show `str(e)`: on a gateway 
 | `allow_mainnet=True` | `CRX_ALLOW_MAINNET=1` | Off. Mainnet needs it. |
 | `rpc_url=` | `CRX_RPC` | Optional. Testnet: a public RPC. Mainnet: the gateway's `/rpc` route at the base URL, authenticated like the other gateway calls. An RPC set here gets no authentication. |
 | `base_url=` | `CRX_BASE` | Testnet: `https://api.sandbox.crxfx.com`. Mainnet: `https://api.crxfx.com`. |
-| `state_dir=` | `CRX_STATE_DIR` | `~/.crx-quickstart/`, which holds the nonce floor and is shared with the quickstart scripts. |
+| `state_dir=` | `CRX_STATE_DIR` | `~/.crx-quickstart/`, which holds the nonce floor and the hashes of sent transactions (`txs.json`), and is shared with the quickstart scripts. |
 
 ## Trade confirmations
 
