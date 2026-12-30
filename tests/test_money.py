@@ -116,9 +116,17 @@ def test_deposit_with_read_only_home(make_client, session, health, account, tmp_
         log = crx._chain.TxLog(tmp_path / "state" / "txs.json")
         for i in range(100):
             log.add({"chain_id": CHAIN_ID, "from": "0x" + f"{i:040x}", "nonce": 8, "hash": "0x" + f"{i:064x}"})
-        session.rpc["eth_getTransactionCount"] = lambda p: "0x7" if p[1] == "latest" else "0x8"
+
+        def count(params):
+            if params[1] == "latest":
+                return "0x7"
+            # Another call used nonce 8 while the earlier count was in flight.
+            log.add({"chain_id": CHAIN_ID, "from": account.address, "nonce": 8, "hash": "0x" + "ab" * 32})
+            return "0x8"
+
+        session.rpc["eth_getTransactionCount"] = count
         other = make_client()
-        other._sleep = lambda _: session.rpc.update(eth_getTransactionCount="0x8")
+        other._sleep = lambda _: session.rpc.update(eth_getTransactionCount="0x9")
         again = other.deposit(1000, mint=False, wait=0)
         assert len(chain.sent) == 1 and again.txs == first.txs
         assert capsys.readouterr().err.splitlines() == [crx._chain.LOG_WARNING]

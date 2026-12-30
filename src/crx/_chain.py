@@ -266,10 +266,10 @@ class TxLog:
     def add(self, row: dict, *, refused: bool = False) -> None:
         """Record a send before submission or remove a refused attempt under the same lock."""
         with _log_lock:
-            # A new send uses a free nonce or replaces the current one. Other wallets cannot age it out.
+            # Keep recent nonces per wallet. A concurrent caller can still be reading an earlier count.
             for key, (old, _) in list(_recent.items()):
                 if (key[0] == self.path and old["chain_id"] == row["chain_id"]
-                        and old["from"].lower() == row["from"].lower() and old["nonce"] < row["nonce"]):
+                        and old["from"].lower() == row["from"].lower() and old["nonce"] <= row["nonce"] - KEEP):
                     del _recent[key]
             _recent[self.path, row["hash"]] = (row, refused)
         try:
