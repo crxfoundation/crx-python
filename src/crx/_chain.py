@@ -210,7 +210,7 @@ LOG_WARNING = "CRX cannot use the transaction log. Pending transactions may only
 _log_warned = False
 _log_lock = threading.RLock()
 # Clients sharing a log can recover a send even when its file is unavailable.
-_recent: dict[tuple[Path, str], dict | None] = {}
+_recent: dict[tuple[Path, str], tuple[dict, bool]] = {}
 
 
 def _warn_log() -> None:
@@ -248,7 +248,8 @@ class TxLog:
             _warn_log()
             rows = []
         with _log_lock:
-            recent = {h: r for (path, h), r in _recent.items() if path == self.path}
+            recent = {h: None if refused else r for (path, h), (r, refused) in _recent.items()
+                      if path == self.path}
         return [r for r in rows if str(r.get("hash")) not in recent] + [r for r in recent.values() if r is not None]
 
     def at(self, chain_id: int, sender: str, nonce: int) -> list[dict]:
@@ -265,12 +266,12 @@ class TxLog:
     def add(self, row: dict, *, refused: bool = False) -> None:
         """Record a send before submission or remove a refused attempt under the same lock."""
         with _log_lock:
-            key = (self.path, row["hash"])
-            _recent.pop(key, None)
-            # A refused record can still be on disk if its removal failed.
-            _recent[key] = None if refused else row
-            if len(_recent) > KEEP:
-                del _recent[next(iter(_recent))]
+            # A new send uses a free nonce or replaces the current one. Other wallets cannot age it out.
+            for key, (old, _) in list(_recent.items()):
+                if (key[0] == self.path and old["chain_id"] == row["chain_id"]
+                        and old["from"].lower() == row["from"].lower() and old["nonce"] < row["nonce"]):
+                    del _recent[key]
+            _recent[self.path, row["hash"]] = (row, refused)
         try:
             self._save(row, refused)
         except (OSError, ValueError, RecursionError):
