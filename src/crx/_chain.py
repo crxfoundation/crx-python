@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import sys
 import threading
 import time
 from pathlib import Path
@@ -205,6 +206,25 @@ def fees(rpc: Rpc, old: dict[str, int] | None = None) -> dict[str, int]:
     return {"type": 2, "maxFeePerGas": max(2 * base + tip, bump(old["cap"])), "maxPriorityFeePerGas": tip}
 
 
+LOG_WARNING = "CRX cannot use the transaction log. Pending transactions may only be tracked until this process exits."
+_log_warned = False
+_log_lock = threading.RLock()
+# Clients sharing a log can recover a send even when its file is unavailable.
+_recent: dict[tuple[Path, str], dict | None] = {}
+
+
+def _warn_log() -> None:
+    global _log_warned
+    with _log_lock:
+        if _log_warned:
+            return
+        _log_warned = True
+    try:
+        print(LOG_WARNING, file=sys.stderr)
+    except (OSError, ValueError):
+        pass
+
+
 class TxLog:
     """Local JSON record (mode 600) of the txs this SDK sent. It holds no key material."""
 
@@ -212,16 +232,24 @@ class TxLog:
         self.path = Path(path).expanduser()
         self.own_dir = own_dir
 
-    def rows(self) -> list[dict]:
+    def _read(self) -> list[dict]:
         try:
             rows = json.loads(self.path.read_text())
         except FileNotFoundError:
             return []
-        except (OSError, ValueError):
-            raise TxFailed("Cannot read the transaction log. Nothing sent.") from None
         if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
-            raise TxFailed("Cannot read the transaction log. Nothing sent.")
+            raise ValueError("Invalid transaction log")
         return rows
+
+    def rows(self) -> list[dict]:
+        try:
+            rows = self._read()
+        except (OSError, ValueError, RecursionError):
+            _warn_log()
+            rows = []
+        with _log_lock:
+            recent = {h: r for (path, h), r in _recent.items() if path == self.path}
+        return [r for r in rows if str(r.get("hash")) not in recent] + [r for r in recent.values() if r is not None]
 
     def at(self, chain_id: int, sender: str, nonce: int) -> list[dict]:
         """Return the rows of ``sender`` at ``nonce`` on ``chain_id``, oldest first."""
@@ -236,13 +264,23 @@ class TxLog:
 
     def add(self, row: dict, *, refused: bool = False) -> None:
         """Record a send before submission or remove a refused attempt under the same lock."""
-        folder = self.path.parent
+        with _log_lock:
+            key = (self.path, row["hash"])
+            _recent.pop(key, None)
+            # A refused record can still be on disk if its removal failed.
+            _recent[key] = None if refused else row
+            if len(_recent) > KEEP:
+                del _recent[next(iter(_recent))]
         try:
-            made = not folder.is_dir()
-            folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-            lock = os.open(folder / f"{self.path.name}.lock", os.O_RDWR | os.O_CREAT, 0o600)
-        except OSError:
-            raise TxFailed("Cannot open the transaction log. Nothing sent.") from None
+            self._save(row, refused)
+        except (OSError, ValueError, RecursionError):
+            _warn_log()
+
+    def _save(self, row: dict, refused: bool) -> None:
+        folder = self.path.parent
+        made = not folder.is_dir()
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        lock = os.open(folder / f"{self.path.name}.lock", os.O_RDWR | os.O_CREAT, 0o600)
         try:
             st = folder.stat()
             if ((self.own_dir or made) and hasattr(os, "getuid") and st.st_uid == os.getuid()
@@ -253,8 +291,8 @@ class TxLog:
         tmp = folder / f"{self.path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
         try:
             if fcntl is not None:
-                fcntl.flock(lock, fcntl.LOCK_EX)
-            rows = self.rows()
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            rows = self._read()
             if refused:
                 rows = [r for r in rows if r != row]
             else:
@@ -272,7 +310,7 @@ class TxLog:
                 os.unlink(tmp)
             except OSError:
                 pass
-            raise TxFailed("Cannot save the transaction log. Nothing sent.") from None
+            raise
         finally:
             os.close(lock)  # releases the flock
 
@@ -348,6 +386,8 @@ def slot(
     A pending tx at the next nonce, or at ``held``, gets ``STUCK_S`` to mine. After that, the SDK replaces
     only its own tx with the same ``to`` and ``data``. Any other raises ``TxFailed`` and nothing is sent.
     """
+    if probe and (log is None or not log.matching(chain_id, sender, to, data)):
+        return 0, None, [], False
     deadline = None
     floor = held
     watching: dict[int, list[str]] = {held: list(prior)} if held is not None and prior else {}

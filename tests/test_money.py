@@ -98,7 +98,32 @@ def test_deposit_mints_approves_deposits(make_client, session, health, account):
     assert body == {"chain": "avax-fuji", "amount": "1000"}
 
 
-@pytest.mark.parametrize("case", ["direct", "approval", "stale", "jump", "interrupted", "underpriced", "unknown", "reverted", "storage"])
+def test_deposit_with_read_only_home(make_client, session, health, account, tmp_path, capsys):
+    class DepositChain(Chain):
+        def send(self, params):
+            self.sent.append(params[0])
+            return "0x" + keccak(hexstr=params[0]).hex()
+
+    chain = DepositChain(session, held=10**12)
+    deposit_route(session, health, account, 1000 * 10**6, approve=False)
+    session.routes[("GET", "/balance")] = lambda _: balance_body(account, deposit={
+        "tx": "0x" + keccak(hexstr=chain.sent[0]).hex(), "status": "credited", **COUNTED} if chain.sent else None)
+    tmp_path.chmod(0o500)
+    try:
+        first = make_client().deposit(1000, mint=False, wait=0)
+        assert len(chain.sent) == 1 and first.txs == ["0x" + keccak(hexstr=chain.sent[0]).hex()]
+        # The second client sees a node whose pending count has not caught up yet.
+        session.rpc["eth_getTransactionCount"] = lambda p: "0x7" if p[1] == "latest" else "0x8"
+        other = make_client()
+        other._sleep = lambda _: session.rpc.update(eth_getTransactionCount="0x8")
+        again = other.deposit(1000, mint=False, wait=0)
+        assert len(chain.sent) == 1 and again.txs == first.txs
+        assert capsys.readouterr().err.splitlines() == [crx._chain.LOG_WARNING]
+    finally:
+        tmp_path.chmod(0o700)
+
+
+@pytest.mark.parametrize("case", ["direct", "approval", "stale", "jump", "interrupted", "underpriced", "unknown", "reverted"])
 def test_a_repeated_call_returns_the_transaction_that_already_landed(make_client, session, health, account, case):
     """a repeated call returns the transaction that already landed"""
     class PendingChain(Chain):
@@ -119,12 +144,6 @@ def test_a_repeated_call_returns_the_transaction_that_already_landed(make_client
         raise InterruptedError
 
     client = make_client()
-    if case == "storage":
-        client._txlog.path.mkdir(parents=True)
-        with pytest.raises(crx.TxFailed):
-            client.deposit(1000, mint=False)
-        assert not chain.sent
-        return
     client._sleep = interrupt
     with pytest.raises(InterruptedError):
         client.deposit(1000, mint=False)
